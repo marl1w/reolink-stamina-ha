@@ -258,12 +258,63 @@ class ReolinkStaminaPanel extends HTMLElement {
   async _start() {
     this._api = new StaminaApi(this._hass);
     this._store = new StaminaStore(this._api);
-    this._store.addEventListener("changed", () => this._render());
+    this._deepLink = this._readDeepLink();
+    this._store.addEventListener("changed", () => {
+      this._applyDeepLinkEvent();
+      this._render();
+    });
     this._build();
     await this._store.init();
+    this._applyDeepLinkSelection();
     this._storeReady = true;
     this._render();
     this._maybeIntroduce();
+  }
+
+  /** Optional links from other HA dashboards. No URL parameters = normal behaviour. */
+  _readDeepLink() {
+    const params = new URLSearchParams(window.location.search);
+    const entryId = params.get("entry") || "";
+    const channelText = params.get("channel");
+    const date = params.get("date") || "";
+    const eventId = params.get("event") || "";
+    const at = params.get("at") || "";
+    if (!entryId || !/^[A-Za-z0-9_-]+$/.test(entryId)) return null;
+    if (channelText === null || !/^\d+$/.test(channelText)) return null;
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+    if (at && !Number.isFinite(Date.parse(at))) return null;
+    return { entryId, channel: Number(channelText), date, eventId, at, applied: false };
+  }
+
+  _applyDeepLinkSelection() {
+    const link = this._deepLink;
+    if (!link || link.applied) return;
+    const device = this._store.devices.find((item) => item.entry_id === link.entryId);
+    if (!device?.cameras?.some((camera) => camera.channel === link.channel && camera.can_playback)) return;
+    link.applied = true;
+    this._store.cameras = [{ entry_id: link.entryId, channel: link.channel }];
+    this._store._afterSelectionChange();
+    if (link.date) this._store.setSingleDay(link.date);
+  }
+
+  _applyDeepLinkEvent() {
+    const link = this._deepLink;
+    if (!link?.applied || link.opened || (!link.eventId && !link.at)) return;
+    let event = link.eventId
+      ? this._store.events.find((item) => item.id === link.eventId)
+      : null;
+    if (!event && link.at) {
+      const target = Date.parse(link.at);
+      // Recording windows can start before the actual detection timestamp.
+      event = this._store.events.find((item) => {
+        const start = Date.parse(item.start);
+        const end = Date.parse(item.end || item.start);
+        return start <= target && target <= end;
+      }) || this._store.events.find((item) => Math.abs(Date.parse(item.start) - target) < 120000);
+    }
+    if (!event) return;
+    link.opened = true;
+    this._store.selectEvent(event.id);
   }
 
   /**
