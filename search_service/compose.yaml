@@ -1,0 +1,31 @@
+name: stamina-search
+services:
+  search:
+    build: .
+    user: "10001:10001"
+    restart: unless-stopped
+    ports:
+      - "${STAMINA_BIND_IP:?Set the LAN IP of the search host}:8099:8099"
+    volumes:
+      - index:/data
+    environment:
+      STAMINA_SEARCH_TOKEN: ${STAMINA_SEARCH_TOKEN:?Generate a search token}
+      STAMINA_RETENTION_DAYS: ${STAMINA_RETENTION_DAYS:-7}
+      STAMINA_OLLAMA_URL: http://ollama:11434
+      STAMINA_OLLAMA_MODEL: ${STAMINA_OLLAMA_MODEL:-moondream}
+      STAMINA_CF_FREE_PLAN: ${STAMINA_CF_FREE_PLAN:-false}
+      STAMINA_CF_ACCOUNT_ID: ${STAMINA_CF_ACCOUNT_ID:-}
+      STAMINA_CF_API_TOKEN: ${STAMINA_CF_API_TOKEN:-}
+      STAMINA_CF_DAILY_LIMIT: ${STAMINA_CF_DAILY_LIMIT:-100}
+  ollama:
+    image: ollama/ollama:0.40.22
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: 2m
+    volumes:
+      - models:/root/.ollama
+volumes:
+  index:
+  models:

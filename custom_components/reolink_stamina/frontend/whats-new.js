@@ -32,6 +32,20 @@ export const FEATURES = [
     where: "Pick cameras and a day in the toolbar above.",
   },
   {
+    tone: "animal",
+    icon: "mdi:magnify",
+    title: "Search footage with AI",
+    text:
+      'Try "cat in the morning" or "car arriving home". AI ranks detection snapshots from ' +
+      "the cameras and dates you picked, with the camera's own vehicle, animal or person " +
+      "detections first. When nothing fits, it says so. The AI runs on your own hardware. " +
+      "Open a result to play the recording " +
+      "at that moment.",
+    where:
+      "Once AI search is enabled, choose <b>Search footage</b> in the header. " +
+      "Only snapshots captured after setup are searchable.",
+  },
+  {
     tone: "vehicle",
     icon: "mdi:cloud-off-outline",
     title: "A second copy of what mattered",
@@ -114,5 +128,5 @@ export function summarise(features = FEATURES) {
       : beta === 1
         ? "; the one marked beta is newer and has met less hardware"
         : `; the ${count(beta)} marked beta are newer and have met less hardware`;
-  return `All of these are on, with nothing to switch on${rest}. You can open this again from the header.`;
+  return `This guide covers ${count(features.length)} features${rest}. You can open it again from the header.`;
 }

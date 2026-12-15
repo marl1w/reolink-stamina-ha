@@ -73,7 +73,15 @@ from .const import (
     SYNC_KIND_CHOICES,
 )
 from .reolink_registry import async_discover_devices, async_has_configured_nvr
+from .search_settings import (
+    CONF_CLOUD,
+    CONF_EXTERNAL,
+    CONF_NOVELTY,
+    search_defaults,
+    search_options,
+)
 from .signal_picker import async_unhelpful_signals
+from .visual_search import CONF_SEARCH, CONF_TOKEN, CONF_URL, LOCAL_URL
 
 
 class ReolinkStaminaConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -151,13 +159,27 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
         came for. Three pages instead: what is on, how the player behaves, and what the
         counting should watch — so the page you want is the one you land on.
         """
-        if user_input is not None:
-            self._pending = {**self.config_entry.options, **user_input}
-            return await self.async_step_player()
-
         options = self.config_entry.options
+        defaults = search_defaults(options)
+        errors = {}
+        if user_input is not None:
+            self._pending = {**options, **user_input}
+            if self._pending.get(CONF_SEARCH) and self._pending.get(CONF_EXTERNAL):
+                return await self.async_step_external()
+            try:
+                values = await search_options(self.hass, options, self._pending)
+            except ValueError as err:
+                errors["base"] = str(err)
+                defaults.update(user_input)
+            else:
+                self._pending.pop(CONF_TOKEN, None)
+                self._pending.pop(CONF_URL, None)
+                self._pending.update(values)
+                return await self.async_step_player()
+
         return self.async_show_form(
             step_id="init",
+            errors=errors,
             # Home Assistant labels the button "Submit" unless it is told the flow continues.
             # Three pages all saying Submit read as three chances to finish, and somebody who
             # pressed the first one had no reason to expect two more forms.
@@ -176,6 +198,52 @@ class ReolinkStaminaOptionsFlow(OptionsFlow):
                         CONF_VERIFY_TLS,
                         default=options.get(CONF_VERIFY_TLS, DEFAULT_VERIFY_TLS),
                     ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_SEARCH, default=defaults[CONF_SEARCH]
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_EXTERNAL, default=defaults[CONF_EXTERNAL]
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_CLOUD, default=defaults[CONF_CLOUD]
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_NOVELTY, default=defaults[CONF_NOVELTY]
+                    ): selector.BooleanSelector(),
+                }
+            ),
+        )
+
+    async def async_step_external(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a host and password only for an external service."""
+        options = self.config_entry.options
+        url = options.get(CONF_URL, "")
+        errors = {}
+        if user_input is not None:
+            try:
+                values = await search_options(
+                    self.hass, options, {**search_defaults(self._pending), **user_input}
+                )
+            except ValueError as err:
+                errors["base"] = str(err)
+                url = user_input.get(CONF_URL, "")
+            else:
+                self._pending.update(values)
+                return await self.async_step_player()
+        return self.async_show_form(
+            step_id="external",
+            errors=errors,
+            last_step=False,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_URL, default="" if url == LOCAL_URL else url
+                    ): selector.TextSelector(),
+                    vol.Optional(CONF_TOKEN): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                    ),
                 }
             ),
         )

@@ -17,6 +17,7 @@ confidently report that nothing ever happens on a camera that has been offline f
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import logging
 
@@ -103,6 +104,7 @@ class TransitionWatcher:
         """
         self._hass = hass
         self._journal = journal
+        self.on_detection: Callable[[str, str], None] | None = None
         self._signals = signals or {}
         self._entities: dict[str, tuple[str, str]] = {}
         # Which signals belong to which camera, worked out once at start rather than per
@@ -198,3 +200,5 @@ class TransitionWatcher:
                 source=JOURNAL_SOURCE_LIVE,
             )
         )
+        if self.on_detection and new_state.state == "on" and kind != "io":
+            self.on_detection(camera, kind)

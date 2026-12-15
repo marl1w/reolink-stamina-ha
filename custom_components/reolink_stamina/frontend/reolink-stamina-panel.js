@@ -12,6 +12,8 @@ import { ToolbarFold } from "./fold.js";
 import { StaminaApi } from "./api.js";
 import { shouldIntroduce } from "./whats-new.js";
 import "./views/whats-new.js";
+import "./views/search-settings.js";
+import "./views/visual-search.js";
 import { StaminaStore } from "./store.js";
 import {
   GUTTER,
@@ -218,6 +220,7 @@ class ReolinkStaminaPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._search?.close();
     this.removeEventListener("keydown", this._onKeydown);
     this._sizeObserver?.disconnect();
     this._sizeObserver = null;
@@ -328,12 +331,28 @@ class ReolinkStaminaPanel extends HTMLElement {
       icon("mdi:menu")
     );
 
+    this._search = el("reolink-visual-search");
+    this._searchSettings = el("reolink-search-settings");
+    this._searchSettings.addEventListener("search-saved", () => window.location.reload());
+    this._searchButton = el(
+      "button",
+      {
+        class: "icon-btn",
+        hidden: true,
+        title: "Search footage",
+        "aria-label": "Search footage",
+        "aria-haspopup": "dialog",
+        onclick: () => this._search.open(this._store),
+      },
+      icon("mdi:magnify")
+    );
     const header = el(
       "header",
       { class: "app-header" },
       this._menuBtn,
       el("div", { class: "app-header__title", text: "Reolink Stamina" }),
       el("div", { class: "spacer" }),
+      this._searchButton,
       // Beside the name of the thing it introduces, which is where somebody looks for
       // "what is this". A sparkle rather than a question mark: this is what the panel can
       // do, not a help desk.
@@ -343,7 +362,9 @@ class ReolinkStaminaPanel extends HTMLElement {
           class: "icon-btn",
           title: "Settings",
           "aria-label": "Reolink Stamina settings",
-          onclick: () => this._openSettings(),
+          onclick: () => this._hass.user?.is_admin
+            ? this._searchSettings.open(this._hass, () => this._openSettings())
+            : this._openSettings(),
         },
         icon("mdi:cog-outline")
       ),
@@ -366,6 +387,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._picker.addEventListener("show-learned", (event) => {
       this._learned.api = this._api;
       this._learned.open({
+        examples: Boolean(this._store?.options?.visual_search),
         title: event.detail.camera.name,
         eyebrow: event.detail.device.name,
         targets: [{ entryId: event.detail.device.entry_id, channel: event.detail.camera.channel }],
@@ -383,6 +405,7 @@ class ReolinkStaminaPanel extends HTMLElement {
       );
       this._learned.api = this._api;
       this._learned.open({
+        examples: Boolean(this._store?.options?.visual_search),
         title: `${cameras.length} cameras`,
         eyebrow: "Everything selected",
         targets: cameras.map((camera) => ({ entryId: camera.entry_id, channel: camera.channel })),
@@ -428,6 +451,11 @@ class ReolinkStaminaPanel extends HTMLElement {
       }
     });
 
+    this._search.addEventListener("search-seek", ({ detail: { row, seek } }) => {
+      this._pendingSeek = { id: row.id, seek };
+      this._store.selectEvent(row.id);
+      this._list.focusEvent(row.id);
+    });
     this._split = el("div", { class: "split" }, this._list, this._gutter, this._playerPane);
     // Built with the panel but only ever shown deliberately: it costs one element and one
     // listener, and lazily creating it would mean the toolbar's way back to it could open
@@ -446,7 +474,7 @@ class ReolinkStaminaPanel extends HTMLElement {
     // content rather than sitting beside it, so anything parented to that content is not in
     // the document while the picker is up — which is why the introduction could not be opened
     // from the setup page at all.
-    this.shadowRoot.append(header, this._body, this._learned, this._relevance, this._whatsNew);
+    this.shadowRoot.append(header, this._body, this._learned, this._relevance, this._whatsNew, this._search, this._searchSettings);
     this._built = true;
     this._syncMenuButton();
     // The panel may well have been measured before there was anything to lay out.
@@ -605,6 +633,9 @@ class ReolinkStaminaPanel extends HTMLElement {
 
     // Swap between the setup view and the timeline.
     const showSetup = !store.setupDone;
+    this._searchButton.hidden = showSetup || !store.options.visual_search;
+    if (this._searchButton.hidden) this._search.close();
+    else this._search.refresh();
     const wanted = showSetup ? this._picker : this._main;
     if (this._body.firstElementChild !== wanted) {
       this._body.replaceChildren(wanted);
@@ -627,9 +658,12 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._player.store = store;
     this._player.api = this._api;
     if (selected) {
-      this._player.setEvent(selected);
+      const pending = this._pendingSeek;
+      this._pendingSeek = null;
+      this._player.setEvent(selected, pending?.id === selected.id ? pending.seek : null);
       this._player.syncFromStore();
     } else {
+      this._pendingSeek = null;
       this._player.setEvent(null);
     }
   }

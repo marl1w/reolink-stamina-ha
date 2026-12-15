@@ -13,12 +13,14 @@ grows rather than more expensive.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 import datetime as dt
 import logging
 import time
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_change
+from homeassistant.util import dt as dt_util
 
 from ..const import (
     DEFAULT_RELEVANCE_SCOPE,
@@ -28,7 +30,7 @@ from ..const import (
 from .events import Event, derive
 from .journal import Journal, Transition
 from .rates import Model, build, preceded
-from .score import Score, calibrate, ready, score
+from .score import Score, calibrate, ready, routine, score
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -149,6 +151,16 @@ class Analysis:
         calibrate(model, events, floor=self._floor)
         return events, model
 
+    @callback
+    def routine(self, camera: str, kind: str) -> bool | None:
+        """Whether a detection starting now is everyday here, or None if it cannot say yet.
+
+        A lookup against the model as last built, never a rebuild, so it is safe to call on
+        the event loop the moment a sensor turns on. See `score.routine`.
+        """
+        now = dt_util.now()
+        return routine(self._model, camera, kind, now.hour * 60 + now.minute)
+
     def state(self, camera: str) -> str:
         """Return what the panel should say about this camera.
 
@@ -177,6 +189,7 @@ class Analysis:
         camera: str | None = None,
         names: dict[str, str] | None = None,
         labels: dict[str, str] | None = None,
+        novelty: Callable[[list[Event]], Awaitable[dict[tuple[str, float], float]]] | None = None,
     ) -> list[tuple[Event, Score]]:
         """Score the events in a window, oldest first.
 
@@ -203,13 +216,25 @@ class Analysis:
         transitions = await self._journal.async_transitions(since=since - _LEAD_IN, until=until)
         events = derive(self._hass, transitions)
 
-        found: list[tuple[Event, Score]] = []
-        for event, previous in preceded(events, scope=self._model.scope):
-            if since <= event.started_at < until and (camera is None or event.camera == camera):
-                found.append(
-                    (
-                        event,
-                        score(event, self._model, previous=previous, names=names, labels=labels),
-                    )
-                )
-        return found
+        wanted = [
+            (event, previous)
+            for event, previous in preceded(events, scope=self._model.scope)
+            if since <= event.started_at < until and (camera is None or event.camera == camera)
+        ]
+        # The optional visual term, asked for in one request. `novelty` must never raise and
+        # answers {} when the search host is down, so scoring goes on without the term.
+        tails = await novelty([event for event, _ in wanted]) if novelty and wanted else {}
+        return [
+            (
+                event,
+                score(
+                    event,
+                    self._model,
+                    previous=previous,
+                    names=names,
+                    labels=labels,
+                    novelty=tails.get((event.camera, event.started_at)),
+                ),
+            )
+            for event, previous in wanted
+        ]

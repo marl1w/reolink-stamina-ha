@@ -16,6 +16,7 @@ import voluptuous as vol
 
 from ..const import DOMAIN, SEARCH_WINDOW_DAYS
 from ..reolink_registry import async_discover_devices
+from ..search_settings import CONF_CLOUD
 from .shared import _access
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,7 +58,15 @@ def ws_devices(
         msg["id"],
         {
             "devices": devices,
-            "options": options.as_dict(),
+            "options": {
+                **options.as_dict(),
+                "visual_search": data.search is not None and connection.user.is_admin,
+                "search_cloudflare": bool(
+                    data.search
+                    and connection.user.is_admin
+                    and data.search.entry.options.get(CONF_CLOUD)
+                ),
+            },
             "search_window_days": SEARCH_WINDOW_DAYS,
         },
     )

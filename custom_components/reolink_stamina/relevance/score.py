@@ -169,6 +169,76 @@ def _span(days: float) -> str:
     return f"{max(1, round(days))} days"
 
 
+def _kind_surprisal(model: Model, camera: str, kind: str) -> float | None:
+    """Return how rare this kind of thing is on this camera, or None where it says nothing.
+
+    Measured against this camera's own mix, backing off to the pool's. A camera facing a
+    street sees people all day and a bedroom camera does not, and neither fact should be
+    imported into the other.
+
+    None where a camera has only ever seen one kind: its probability is 1, so the surprisal
+    is a *constant* negative subtracted from every score that camera ever produces. The same
+    trap the configured signals already guard against, and it costs nothing to notice here.
+    """
+    own, pool = model.marginal(camera)
+    if len(own.kinds.weights) <= 1:
+        return None
+    many = max(len(own.kinds.weights), len(pool.kinds.weights), 2)
+    return _surprisal(
+        interpolate(
+            own.kinds.probability(kind, categories=many),
+            pool.kinds.probability(kind, categories=many),
+            own.weight,
+        ),
+        many,
+    )
+
+
+def _clock_surprisal(model: Model, camera: str, kind: str, minute: int) -> float:
+    """Return how rare this hour is for this kind on this camera, backing off to the pool."""
+    specific, broader, overall = model.blended(camera, kind)
+    return _surprisal(
+        interpolate(
+            specific.clock.probability(minute),
+            interpolate(
+                broader.clock.probability(minute),
+                overall.clock.probability(minute),
+                broader.weight,
+            ),
+            specific.weight,
+        ),
+        RATE_BINS,
+    )
+
+
+# At or below this, a detection's kind and hour together are no rarer than chance for its
+# camera: the same bar every term is drawn against, so "routine" means what zero means in
+# the breakdown. See `routine`.
+ROUTINE_AT_MOST = 0.0
+
+
+def routine(model: Model, camera: str, kind: str, minute: int) -> bool | None:
+    """Whether a detection starting now is everyday for this camera, kind and time of day.
+
+    Used to decide how many stills visual search takes, while the sensor is still on, so it
+    has to be cheap enough for the event loop: two terms of the scorer, each a few lookups in
+    the model built last night. Nothing is derived, read from disk or rebuilt here.
+
+    Only the kind and the clock, because they are all that is known at the instant a sensor
+    turns on: the duration has not happened yet and the predecessor needs the journal. Summed
+    the same way the scorer sums them, so routine here and an ordinary breakdown in the
+    sheet are the same judgement.
+
+    None while the camera is not ready (see `ready`): before that every surprisal is noise,
+    and the caller should do whatever it does when it knows nothing.
+    """
+    if not ready(model.per_camera.get(camera, Profile())):
+        return None
+    surprisal = _clock_surprisal(model, camera, kind, minute)
+    surprisal += _kind_surprisal(model, camera, kind) or 0.0
+    return surprisal <= ROUTINE_AT_MOST
+
+
 def _terms(
     event: Event,
     previous: Event | None,
@@ -196,30 +266,14 @@ def _terms(
     # sum a likelihood of the whole event rather than of its attributes given its kind. It is
     # not double counting: P(person here) x P(this hour | person here) is the chain rule, and
     # the model was previously dropping the left half on the floor.
-    #
-    # Measured against this camera's own mix, backing off to the pool's. A camera facing a
-    # street sees people all day and a bedroom camera does not, and neither fact should be
-    # imported into the other.
-    own, pool = model.marginal(event.camera)
-    # Skipped where a camera has only ever seen one kind: its probability is 1, so the
-    # surprisal is a *constant* negative subtracted from every score that camera ever
-    # produces. The same trap the configured signals already guard against, and it costs
-    # nothing to notice here too.
-    if len(own.kinds.weights) > 1:
-        many = max(len(own.kinds.weights), len(pool.kinds.weights), 2)
+    kind_surprisal = _kind_surprisal(model, event.camera, event.kind)
+    if kind_surprisal is not None:
         terms.append(
             Term(
                 name="kind",
                 label=event.kind.replace("_", " ").capitalize(),
-                contribution=_surprisal(
-                    interpolate(
-                        own.kinds.probability(event.kind, categories=many),
-                        pool.kinds.probability(event.kind, categories=many),
-                        own.weight,
-                    ),
-                    many,
-                ),
-                seen=own.kinds.count(event.kind),
+                contribution=kind_surprisal,
+                seen=model.marginal(event.camera)[0].kinds.count(event.kind),
             )
         )
 
@@ -227,9 +281,7 @@ def _terms(
         Term(
             name="clock",
             label=_clock_time(event.minute_of_day),
-            contribution=_surprisal(
-                blend(lambda p: p.clock.probability(event.minute_of_day)), RATE_BINS
-            ),
+            contribution=_clock_surprisal(model, event.camera, event.kind, event.minute_of_day),
             seen=specific.clock.nearby(event.minute_of_day),
         )
     )
@@ -369,6 +421,30 @@ def _terms(
     return terms
 
 
+def novelty_term(tail: float) -> Term:
+    """Return the optional visual term: how unlike this camera's usual view a snapshot looks.
+
+    Not counted from the journal like every other term. It comes from the AI search index,
+    only when the user turned it on, and `tail` is the share of the camera's own recent
+    snapshots that strayed at least as far from its usual view (see the search service).
+
+    Its surprisal is -log(tail) - 1. Over a camera's own snapshots `tail` is uniform, and the
+    mean of -log of a uniform share is exactly 1, so the term averages zero: it moves odd
+    frames up and ordinary ones down without shifting the scale the nightly thresholds were
+    calibrated on, which is why it can be left out of calibration. Floored at -1, where a
+    snapshot is as ordinary as this camera gets.
+    """
+    tail = min(max(tail, 1e-4), 1.0)
+    stranger = min(99, round((1.0 - tail) * 100))
+    return Term(
+        name="novelty",
+        label=f"stranger than {stranger}% of recent snapshots",
+        contribution=-math.log(tail) - 1.0,
+        seen=0,
+        subject="Looks (AI search)",
+    )
+
+
 def total(event: Event, previous: Event | None, model: Model) -> float:
     """Return only the number.
 
@@ -385,8 +461,13 @@ def score(
     previous: Event | None,
     names: dict[str, str] | None = None,
     labels: dict[str, str] | None = None,
+    novelty: float | None = None,
 ) -> Score:
     """Return how unusual this event is, and the sentence that says why.
+
+    `novelty` is the optional visual signal from the AI search index (see `novelty_term`),
+    or None where it is off, the search host did not answer, or the snapshot is missing. The
+    term is then simply absent, which is what every other score looks like.
 
     `previous` is the event before this one across every camera, and it is required rather
     than defaulted for a reason worth stating: the threshold is calibrated over a particular
@@ -397,6 +478,8 @@ def score(
     """
     names = names or {}
     terms = _terms(event, previous, model, names, labels)
+    if novelty is not None:
+        terms.append(novelty_term(novelty))
     summed = sum(term.contribution for term in terms)
     threshold = model.thresholds.get(event.camera)
     # The stricter of the two, and reported as such: the panel draws the line it was actually
@@ -428,6 +511,12 @@ def _reason(event: Event, terms: list[Term], profile: Profile, names: dict[str, 
         return f"{kind} at {_clock_time(event.minute_of_day)} — usual for {subject}."
 
     head = leading[0]
+    if head.name == "novelty":
+        # A picture has no count of occurrences behind it, so the fact it states is the rank.
+        sentence = f"{kind} on {subject} looks unlike what this camera usually sees, {head.label}"
+        if len(leading) > 1:
+            sentence += f", and {_phrase(leading[1], lead=False)}"
+        return f"{sentence}."
     opening = f"{kind} {_phrase(head)}"
 
     # The count includes this one, which is how a person counts.
@@ -469,6 +558,8 @@ def _phrase(term: Term, *, lead: bool = True) -> str:
         # Already a phrase in all of its forms: "nothing fired first", "3s after Gate",
         # "alongside Gate".
         return term.label
+    if term.name == "novelty":
+        return "looks unlike what this camera usually sees"
     if term.name == "signal" and term.subject:
         # A chosen signal has a name of its own, and the state alone is meaningless in a
         # sentence: "with armed_away" says nothing about what was armed.

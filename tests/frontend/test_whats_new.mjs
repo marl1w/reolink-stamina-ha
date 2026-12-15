@@ -105,12 +105,18 @@ test("nothing is marked beta once it has graduated", () => {
 test("the summary counts the list rather than claiming a number", () => {
   // It said "three of these are here already" over a list of two, because the list gained an
   // entry and the sentence did not. Counted now, and checked here so it cannot drift again.
-  const beta = FEATURES.filter((feature) => feature.beta).length;
   const words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight"];
   const line = summarise();
 
-  assert.ok(line.includes("nothing to switch on"), `the summary is wrong: ${line}`);
-  assert.ok(line.includes(words[beta]), `the beta count is wrong: ${line}`);
+  assert.ok(line.includes(words[FEATURES.length] || String(FEATURES.length)));
+});
+
+test("the guide explains optional AI search without promising it is already on", () => {
+  const search = FEATURES.find((feature) => feature.title.includes("AI"));
+  assert.match(search.text, /snapshots/i);
+  assert.match(search.where, /Search footage/);
+  assert.match(search.where, /after setup/);
+  assert.doesNotMatch(summarise(), /nothing to switch on|all of these are on/i);
 });
 
 test("the summary copes with a list that is all one thing", () => {

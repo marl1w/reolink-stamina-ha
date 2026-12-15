@@ -29,6 +29,7 @@ from ..relevance.score import SCORE_MIN_DAYS, SCORE_MIN_EVENTS
 from ..relevance.shapes import profile_payload
 from ..relevance.watcher import async_signal_map
 from ..reolink_registry import async_discover_devices
+from ..search_settings import CONF_NOVELTY
 from .shared import TARGET_SCHEMA, _access
 
 _LOGGER = logging.getLogger(__name__)
@@ -164,12 +165,21 @@ async def ws_relevance(
     # as bare entity ids in the sheet — which is what the whole `subject` field exists to
     # avoid, and it looked like the panel not knowing what it was showing.
     labels = _labels(hass, data, camera)
+    # The optional visual term, only where AI search is on and the user chose it. The search
+    # host answers or the term is left out; scoring never waits on it for long or fails on it.
+    search = data.search
+    novelty = (
+        search.novelty
+        if search is not None and search.entry.options.get(CONF_NOVELTY, False)
+        else None
+    )
     scored = await analysis.async_window(
         since=start.timestamp(),
         until=end.timestamp(),
         camera=camera,
         names=names,
         labels=labels,
+        novelty=novelty,
     )
     connection.send_result(
         msg["id"],

@@ -238,3 +238,30 @@ async def test_the_rebuild_arithmetic_runs_off_the_event_loop(hass, journal):
         await Analysis(hass, journal).async_rebuild()
 
     assert threads and threads[0] is not threading.main_thread()
+
+
+async def test_a_window_takes_the_visual_term_when_offered(hass, journal):
+    """One request for the window, and a failed one leaves scoring as it was."""
+    for day in range(10):
+        await journal.async_add(_pair(_NOW - (10 - day) * _DAY))
+    await journal.async_add(_pair(_NOW - 60))
+    analysis = Analysis(hass, journal)
+    await analysis.async_rebuild()
+
+    asked = []
+
+    async def novelty(events):
+        asked.append(len(events))
+        return {(event.camera, event.started_at): 0.001 for event in events}
+
+    async def down(events):
+        return {}
+
+    plain = await analysis.async_window(since=_NOW - _DAY, until=_NOW + 1)
+    with_term = await analysis.async_window(since=_NOW - _DAY, until=_NOW + 1, novelty=novelty)
+    without = await analysis.async_window(since=_NOW - _DAY, until=_NOW + 1, novelty=down)
+
+    assert asked == [len(plain)]
+    assert "novelty" in [term.name for term in with_term[0][1].terms]
+    assert with_term[0][1].total > plain[0][1].total
+    assert [r.total for _, r in without] == [r.total for _, r in plain]

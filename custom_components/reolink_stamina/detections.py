@@ -68,7 +68,8 @@ _SENSOR_KINDS = {
 # Sensors that exist but are not detections, so finding no kind for them is correct.
 # Listed so the contract test can tell "deliberately ignored" from "newly added and
 # silently dropped", which is how the `*_dog_cat` animals went missing.
-_NOT_DETECTIONS = frozenset({"sleep"})
+# Tamper reports a device condition, not an object in a recording.
+_NOT_DETECTIONS = frozenset({"sleep", "tamper"})
 
 
 def _kind_for_key(key: str) -> str | None:

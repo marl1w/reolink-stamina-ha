@@ -15,6 +15,7 @@
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
 import { SHARED } from "../theme.js";
+import { busiestBands, pad, shotTime } from "../learned-shots.js";
 
 const STYLES = /* css */ `
 :host { display: contents; }
@@ -206,6 +207,30 @@ const STYLES = /* css */ `
 }
 .state { display: flex; align-items: flex-start; gap: 10px; }
 .state .icon { flex: 0 0 auto; color: var(--rv-text-dim); }
+
+/* An hour picked for the snapshots below keeps its bar lit. */
+.slot[aria-pressed="true"] .slot__mark { background: var(--rv-accent); }
+
+/* Saved AI search stills of the detections a pattern was learned from. Three to a row, the
+   camera's own aspect cropped to a common one so the rows line up. */
+.bands { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
+.band__label { font-size: 0.8rem; color: var(--rv-text-dim); font-variant-numeric: tabular-nums; }
+.band__label b { color: var(--rv-text); font-weight: 600; }
+.shots { margin-top: 6px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.shot { margin: 0; min-width: 0; }
+.shot img, .shot__blank {
+  display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover;
+  border-radius: 8px; background: color-mix(in srgb, var(--rv-text) 7%, transparent);
+}
+.shot figcaption {
+  margin-top: 4px; font-size: 0.72rem; color: var(--rv-text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.band__empty { margin-top: 6px; font-size: 0.78rem; color: var(--rv-text-dim); }
+.bands__reset {
+  margin-top: 10px; padding: 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: 0.8rem; color: var(--rv-accent);
+}
 `;
 
 const KIND_ICONS = {
@@ -263,6 +288,7 @@ function plural(count, one, many) {
   return count === 1 ? one : many;
 }
 
+
 export class LearnedSheet extends HTMLElement {
   constructor() {
     super();
@@ -270,6 +296,8 @@ export class LearnedSheet extends HTMLElement {
     adoptStyles(this.shadowRoot, SHARED + STYLES);
     this._built = false;
     this._kind = null;
+    this._hour = null;
+    this._shots = null;
   }
 
   set api(api) {
@@ -283,10 +311,16 @@ export class LearnedSheet extends HTMLElement {
    * other — and on a property where one camera fires ten times more than the rest, that row is
    * usually the most useful thing on the screen.
    */
-  async open({ title, eyebrow, targets }) {
+  async open({ title, eyebrow, targets, examples = false }) {
     if (!this._built) this._build();
     this._kind = null;
+    this._hour = null;
     this._profile = null;
+    // Snapshots only where AI search is on and this user may search, which the panel's
+    // options already say. Fetched when a kind is shown, never before the sheet opens.
+    this._targets = targets;
+    this._examples = examples;
+    const session = this._shots = new Map();
 
     this._title.textContent = title;
     this._eyebrow.textContent = eyebrow;
@@ -295,8 +329,11 @@ export class LearnedSheet extends HTMLElement {
     this._sheet.showModal();
 
     try {
-      this._profile = await this._api.relevanceProfile(targets);
+      const profile = await this._api.relevanceProfile(targets);
+      if (!this._sheet.open || session !== this._shots) return;
+      this._profile = profile;
     } catch (err) {
+      if (!this._sheet.open || session !== this._shots) return;
       this._sub.textContent = "";
       this._body.replaceChildren(
         el("div", { class: "note", text: String(err?.message || err) })
@@ -316,6 +353,12 @@ export class LearnedSheet extends HTMLElement {
       "dialog",
       {
         class: "sheet",
+        onclose: () => {
+          // A close event can arrive after a different camera has already opened.
+          if (this._sheet.open) return;
+          this._shots = null;
+          this._body.replaceChildren();
+        },
         // showModal focuses the first focusable child, which would open the sheet with a
         // ring around its close button. The dialog takes focus itself instead.
         tabindex: "-1",
@@ -409,6 +452,7 @@ export class LearnedSheet extends HTMLElement {
             onclick: (event) => {
               event.currentTarget.blur();
               this._kind = entry.kind;
+              this._hour = null;
               this._render();
             },
           },
@@ -427,6 +471,7 @@ export class LearnedSheet extends HTMLElement {
 
     const name = (KIND_LABELS[chosen.kind] || chosen.kind).toLowerCase();
     const sections = [this._renderClock(chosen, name)];
+    if (this._examples) sections.push(this._renderShots(chosen));
 
     if (chosen.cameras?.length) {
       sections.push(
@@ -499,6 +544,16 @@ export class LearnedSheet extends HTMLElement {
             );
           },
           onfocus: (event) => event.currentTarget.dispatchEvent(new Event("mouseenter")),
+          // With AI search on, a bar picks the hour the snapshots below show.
+          ...(this._examples
+            ? {
+                "aria-pressed": this._hour === hour.hour ? "true" : "false",
+                onclick: () => {
+                  this._hour = this._hour === hour.hour ? null : hour.hour;
+                  this._render();
+                },
+              }
+            : {}),
         },
         mark
       );
@@ -529,6 +584,123 @@ export class LearnedSheet extends HTMLElement {
         text: "By hour of the local day, over everything collected. Recent weeks count for more than old ones.",
       }),
       el("div", { class: "clock" }, plot, axis, readout)
+    );
+  }
+
+  /**
+   * What the detections behind this pattern actually looked like.
+   *
+   * A clock chart says a camera sees a vehicle at three in the morning; two stills of
+   * headlights on a wall say it learned the wrong thing. Taken from the AI search index, so
+   * only recent detections have one, and fetched once per kind and hour while the sheet is open.
+   */
+  _renderShots(chosen) {
+    const picked = this._hour !== null;
+    const bands = picked
+      ? [
+          {
+            start: this._hour,
+            end: this._hour + 1,
+            events: chosen.clock?.find((hour) => hour.hour === this._hour)?.events || 0,
+          },
+        ]
+      : busiestBands(chosen.clock);
+    const section = el(
+      "div",
+      { class: "section" },
+      el("div", { class: "section__title", text: "What these detections looked like" }),
+      el("div", {
+        class: "section__note",
+        text: picked
+          ? "AI search snapshots from this hour in the last week. Select the bar again for the busiest times."
+          : "AI search snapshots from the busiest times in the last week. Select a bar above for another hour. If these show something else, this camera learned the wrong thing.",
+      })
+    );
+    if (!bands.length) return section;
+
+    const list = el("div", { class: "bands" });
+    section.append(list);
+    const rows = bands.map((band) => {
+      const shots = el(
+        "div",
+        { class: "shots", "aria-busy": "true" },
+        ...[0, 1, 2].map(() => el("div", { class: "shot" }, el("div", { class: "shot__blank" })))
+      );
+      list.append(
+        el(
+          "div",
+          { class: "band" },
+          el(
+            "div",
+            { class: "band__label" },
+            el("b", { text: `${pad(band.start)}:00–${pad(band.end)}:00` }),
+            document.createTextNode(
+              ` · ${band.events.toLocaleString()} ${plural(band.events, "detection", "detections")} counted`
+            )
+          ),
+          shots
+        )
+      );
+      return shots;
+    });
+    if (picked) {
+      section.append(
+        el("button", {
+          class: "bands__reset",
+          text: "Show the busiest times",
+          onclick: () => {
+            this._hour = null;
+            this._render();
+          },
+        })
+      );
+    }
+
+    const kind = chosen.kind;
+    const wanted = bands.map((band) => [band.start, band.end]);
+    const key = `${kind}|${JSON.stringify(wanted)}`;
+    const session = this._shots;
+    if (!session.has(key)) {
+      session.set(key, this._api.learnedExamples(this._targets, kind, wanted));
+    }
+    session.get(key).then(
+      (result) => {
+        if (!section.isConnected) return;
+        rows.forEach((shots, index) => this._fillShots(shots, result?.bands?.[index]?.images || []));
+      },
+      () => {
+        session.delete(key);
+        if (!section.isConnected) return;
+        rows.forEach((shots) => {
+          shots.replaceWith(
+            el("div", { class: "band__empty", text: "AI search did not answer. Close and reopen to try again." })
+          );
+        });
+      }
+    );
+    return section;
+  }
+
+  _fillShots(shots, images) {
+    if (!images.length) {
+      shots.replaceWith(
+        el("div", { class: "band__empty", text: "No snapshots saved for these detections." })
+      );
+      return;
+    }
+    const several = this._targets?.length > 1;
+    shots.removeAttribute("aria-busy");
+    shots.replaceChildren(
+      ...images.map((image) => {
+        const when = shotTime(image.at);
+        const caption = several && image.camera ? `${when} · ${image.camera}` : when;
+        return el(
+          "figure",
+          { class: "shot" },
+          el("img", { src: image.src, alt: `Snapshot, ${caption}`, loading: "lazy", decoding: "async" }),
+          el("figcaption", { text: caption, title: caption })
+        );
+      })
     );
   }
 

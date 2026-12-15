@@ -1,0 +1,8 @@
+fastembed==0.10.0
+huggingface-hub==2.7.0
+httpx==0.29.0
+numpy==2.5.5
+pillow==13.0.0
+pydantic==2.14.4
+starlette==1.10.0
+uvicorn==0.57.0
