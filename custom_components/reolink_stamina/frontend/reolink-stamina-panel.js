@@ -391,6 +391,8 @@ class ReolinkStaminaPanel extends HTMLElement {
         title: event.detail.camera.name,
         eyebrow: event.detail.device.name,
         targets: [{ entryId: event.detail.device.entry_id, channel: event.detail.camera.channel }],
+        // A snapshot opens its recording where the store can go to a moment (the timeline).
+        playable: Boolean(this._store?.setupDone) && typeof this._store?.goTo === "function",
       });
     });
 
@@ -410,6 +412,7 @@ class ReolinkStaminaPanel extends HTMLElement {
         eyebrow: "Everything selected",
         targets: cameras.map((camera) => ({ entryId: camera.entry_id, channel: camera.channel })),
         names,
+        playable: typeof this._store?.goTo === "function",
       });
     });
     this._list = el("reolink-event-list", { class: "pane-list scroll" });
@@ -461,6 +464,13 @@ class ReolinkStaminaPanel extends HTMLElement {
     // listener, and lazily creating it would mean the toolbar's way back to it could open
     // nothing on a slow first click.
     this._learned = el("reolink-learned-sheet");
+    // A snapshot opens its recording a few seconds before the detection it shows.
+    this._learned.addEventListener("learned-play", ({ detail }) => {
+      const store = this._store;
+      if (typeof store?.goTo !== "function") return;
+      if (!store.isCameraSelected(detail.entry_id, detail.channel)) store.toggleCamera(detail.entry_id, detail.channel);
+      store.goTo({ entry_id: detail.entry_id, channel: detail.channel, time: Date.parse(detail.at) - 3000 });
+    });
     this._relevance = el("reolink-relevance-sheet");
     this._whatsNew = el("reolink-stamina-whats-new");
     this._whatsNew.addEventListener("seen", () => {

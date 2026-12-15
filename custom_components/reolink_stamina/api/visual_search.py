@@ -236,6 +236,9 @@ async def ws_learned_examples(
                     "images": [
                         {
                             "camera": names.get(image["camera"], ""),
+                            # Which camera, so the panel can open the recording it came from.
+                            "entry_id": image["camera"].rpartition(":")[0],
+                            "channel": int(image["camera"].rpartition(":")[2]),
                             "at": dt_util.as_local(
                                 dt_util.utc_from_timestamp(image["at"])
                             ).isoformat(),

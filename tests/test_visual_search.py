@@ -584,6 +584,7 @@ async def test_learned_examples_admin_only(
     assert [band["start"] for band in result["bands"]] == [3, 22]
     (image,) = result["bands"][0]["images"]
     assert image["src"] == "data:image/jpeg;base64,/9j/2Q=="
+    assert (image["entry_id"], image["channel"]) == (entry_id, int(channel))
     # Local time, in Home Assistant's zone (the test default is US/Pacific).
     assert image["at"] == "2026-01-04T19:00:00-08:00"
     assert result["bands"][1]["images"] == []

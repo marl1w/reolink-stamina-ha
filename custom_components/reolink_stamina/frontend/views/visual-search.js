@@ -110,7 +110,14 @@ class VisualSearch extends HTMLElement {
     if (!this._dialog?.open) return;
     const rows = searchScope(this._store);
     if (!this._rows || !sameScope(this._rows, rows)) {
-      const updated = this._pending || this._results.children.length;
+      // A search in flight keeps going: its answer is about the rows it was sent, and in All
+      // recordings the list grows every few minutes, which used to throw every answer away.
+      if (this._pending) {
+        this._rows = rows;
+        this._stale = true;
+        return;
+      }
+      const updated = this._results.children.length;
       this._rows = rows;
       this._reset();
       if (updated && rows.size) this._status.textContent = "The event list changed. Search again to include the latest recordings.";
@@ -136,6 +143,8 @@ class VisualSearch extends HTMLElement {
     this._reset();
     const pending = Symbol();
     this._pending = pending;
+    this._stale = false;
+    const sent = this._rows;
     const verify = this._verify.checked;
     // Consent covers one submission, even when the dialog stays open.
     this._verify.checked = false;
@@ -143,13 +152,13 @@ class VisualSearch extends HTMLElement {
     this._status.textContent = verify ? "Searching and checking the top matches..." : "Searching locally...";
     try {
       const response = await this._store.api.visualSearch(
-        this._query.value.trim(), [...this._rows.keys()], verify, this._cloud
+        this._query.value.trim(), [...sent.keys()], verify, this._cloud
       );
       this.refresh();
       if (this._pending !== pending) return;
-      const hits = rankedMatches(this._rows, response.matches);
+      const hits = rankedMatches(sent, response.matches);
       const { sure, unsure } = splitMatches(hits);
-      const coverage = `${response.indexed} of ${response.eligible ?? this._rows.size} events indexed.`;
+      const coverage = `${response.indexed} of ${response.eligible ?? sent.size} events indexed.`;
       const checked = hits.filter(({ match }) => match.provider !== "clip");
       const summary = response.eligible === 0 ? "No recordings in that time range. Try another time or camera."
         : !response.indexed ? "No images yet. Search covers new detections after setup."
@@ -160,7 +169,8 @@ class VisualSearch extends HTMLElement {
         : sure.some(({ match }) => match.label) ? "Camera detections that fit your search first."
         : checked.length ? "Matches the vision model confirmed first."
         : "Closest matches first.";
-      this._status.textContent = `${coverage} ${summary}`;
+      const changed = this._stale ? " The list has changed since. Search again to include the newest recordings." : "";
+      this._status.textContent = `${coverage} ${summary}${changed}`;
       const results = sure.map((hit) => this._result(hit));
       if (unsure.length) {
         const label = sure.length ? `Show ${unsure.length} weaker result${unsure.length === 1 ? "" : "s"}` : "Show the closest images anyway";

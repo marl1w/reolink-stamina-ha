@@ -226,6 +226,20 @@ const STYLES = /* css */ `
   margin-top: 4px; font-size: 0.72rem; color: var(--rv-text-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* A snapshot is a way into its recording. */
+.shot__open {
+  display: block; width: 100%; padding: 0; border: 0; border-radius: 8px; background: none;
+  cursor: pointer; position: relative;
+}
+.shot__open img { transition: filter 120ms var(--rv-ease), box-shadow 120ms var(--rv-ease); }
+.shot__open:hover img, .shot__open:focus-visible img {
+  filter: brightness(1.08); box-shadow: 0 0 0 2px var(--rv-accent);
+}
+.shot__open:focus-visible { outline: none; }
+.shot__open .icon {
+  position: absolute; right: 6px; bottom: 6px; --mdc-icon-size: 22px; width: 22px; height: 22px;
+  color: #fff; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7)); opacity: 0.85;
+}
 .band__empty { margin-top: 6px; font-size: 0.78rem; color: var(--rv-text-dim); }
 .bands__reset {
   margin-top: 10px; padding: 0; border: 0; background: none; cursor: pointer;
@@ -311,7 +325,7 @@ export class LearnedSheet extends HTMLElement {
    * other — and on a property where one camera fires ten times more than the rest, that row is
    * usually the most useful thing on the screen.
    */
-  async open({ title, eyebrow, targets, examples = false }) {
+  async open({ title, eyebrow, targets, examples = false, playable = false, names = null }) {
     if (!this._built) this._build();
     this._kind = null;
     this._hour = null;
@@ -320,6 +334,8 @@ export class LearnedSheet extends HTMLElement {
     // options already say. Fetched when a kind is shown, never before the sheet opens.
     this._targets = targets;
     this._examples = examples;
+    this._playable = playable;
+    this._names = names;
     const session = this._shots = new Map();
 
     this._title.textContent = title;
@@ -694,14 +710,34 @@ export class LearnedSheet extends HTMLElement {
       ...images.map((image) => {
         const when = shotTime(image.at);
         const caption = several && image.camera ? `${when} · ${image.camera}` : when;
-        return el(
-          "figure",
-          { class: "shot" },
-          el("img", { src: image.src, alt: `Snapshot, ${caption}`, loading: "lazy", decoding: "async" }),
-          el("figcaption", { text: caption, title: caption })
-        );
+        const picture = el("img", { src: image.src, alt: `Snapshot, ${caption}`, loading: "lazy", decoding: "async" });
+        const camera = this._shotCamera(image);
+        const open = this._playable && camera && image.at
+          ? el("button", {
+              type: "button", class: "shot__open", title: "Play this recording",
+              "aria-label": `Play the recording at ${caption}`,
+              onclick: () => this._play(camera, image.at),
+            }, picture, icon("mdi:play-circle"))
+          : picture;
+        return el("figure", { class: "shot" }, open, el("figcaption", { text: caption, title: caption }));
       })
     );
+  }
+
+  /** Which of the sheet's cameras a snapshot is from: by id where given, else by name. */
+  _shotCamera(image) {
+    const targets = this._targets || [];
+    if (image.entry_id && Number.isInteger(image.channel)) return { entryId: image.entry_id, channel: image.channel };
+    if (targets.length === 1) return targets[0];
+    return targets.find((target) => this._names?.get(`${target.entryId}|${target.channel}`) === image.camera) || null;
+  }
+
+  _play(camera, at) {
+    this._sheet.close();
+    this.dispatchEvent(new CustomEvent("learned-play", {
+      bubbles: true, composed: true,
+      detail: { entry_id: camera.entryId, channel: camera.channel, at },
+    }));
   }
 
   _renderRows(title, note, values) {
