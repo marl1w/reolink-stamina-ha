@@ -28,6 +28,7 @@ import {
   sharedWidth,
   splitFits,
   timelinePlacement,
+  isPhone,
 } from "./split.js";
 import { rulerRow } from "./timeline.js";
 import { forgetRoutesFromEarlierRelease } from "./playback/routes.js";
@@ -175,18 +176,36 @@ reolink-recording-timeline {
 @media (orientation: landscape) {
   :host([data-timeline][data-layout="overlay"]) .split { flex-direction: row; }
   :host([data-timeline][data-layout="overlay"]) reolink-recording-timeline {
-    order: 0; flex-basis: ${TIMELINE_WIDTH}px;
+    order: 0; flex-basis: var(--rv-drawer);
     border-top: none; border-right: 1px solid var(--rv-line);
   }
   :host([data-timeline][data-layout="overlay"]) .split:has(> .pane-player:not([hidden])) reolink-recording-timeline {
-    top: 0; right: auto; height: auto; width: calc(${TIMELINE_WIDTH}px + var(--rv-safe-left));
+    top: 0; right: auto; height: auto; width: calc(var(--rv-drawer) + var(--rv-safe-left));
     padding-top: var(--rv-safe-top); padding-left: var(--rv-safe-left);
   }
   :host([data-timeline][data-layout="overlay"]) .pane-player {
-    bottom: 0; left: calc(${TIMELINE_WIDTH}px + var(--rv-safe-left));
+    bottom: 0; left: calc(var(--rv-drawer) + var(--rv-safe-left));
     padding-left: 0; padding-bottom: var(--rv-safe-bottom);
   }
+  /* A phone held sideways is 844 wide and a 16:9 picture under the player's chrome is about
+     460 of it, so the drawer can take the rest: wide enough for ten lanes with their icons
+     instead of ten rows of dots. */
+  :host([data-phone]) { --rv-drawer: clamp(${TIMELINE_WIDTH}px, 38vw, 320px); }
 }
+:host { --rv-drawer: ${TIMELINE_WIDTH}px; }
+
+/*
+ * A phone with the timeline open and nothing playing: the timeline is the view, the whole of
+ * what the toolbar leaves. A 45% sheet under the list gave ten lanes about 300px of ruler,
+ * too little to aim a finger at. The list keeps its box underneath, hidden rather than
+ * removed, so its scroll position and measured rows are where they were when the timeline
+ * is closed again. Playing goes back to the drawer above, beside or under the picture.
+ */
+:host([data-phone][data-timeline]) .split:not(:has(> .pane-player:not([hidden]))) reolink-recording-timeline {
+  position: absolute; inset: 0; z-index: 3; flex: none;
+  border: none; padding: 0 var(--rv-safe-right) var(--rv-safe-bottom) var(--rv-safe-left);
+}
+:host([data-phone][data-timeline]) .split:not(:has(> .pane-player:not([hidden]))) .pane-list { visibility: hidden; }
 
 /* ------------------------------------------------------------------- divider */
 
@@ -572,6 +591,9 @@ class ReolinkStaminaPanel extends HTMLElement {
   _applyLayout() {
     this._layoutSplit = splitFits(this._panelWidth, this._panelHeight);
     this.dataset.layout = this._layoutSplit ? "split" : "overlay";
+    this._phone = isPhone(this._panelWidth, this._panelHeight);
+    if (this._phone) this.dataset.phone = "";
+    else delete this.dataset.phone;
     if (!this._built) return;
     this._syncTimeline();
     this._syncGutter();
@@ -599,6 +621,9 @@ class ReolinkStaminaPanel extends HTMLElement {
     }
     // The player's compact chrome is for when the sheet has taken half its screen.
     this._player.toggleAttribute("timeline", Boolean(placement) && !this._layoutSplit);
+    // On a phone the timeline is the whole view until something plays.
+    this._timeline.phone = Boolean(placement) && this._phone;
+    this._timeline.full = Boolean(placement) && this._phone && this._playerPane.hidden;
   }
 
   /**

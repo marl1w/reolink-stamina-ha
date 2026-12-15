@@ -50,6 +50,11 @@ const narrow = laneLayout(160, 10, [strip, 60]);
 assert.ok(narrow.pitch < LANE_DOT && narrow.start >= 8 && narrow.thickness <= 4);
 const one = laneLayout(160, 1, [strip]);
 assert.ok(one.start >= strip && one.pitch <= 32);
+// A phone's full-screen timeline lifts the cap: three lanes share a 390px screen, still clear
+// of the labels and anchored right, with thicker bars.
+const phone = laneLayout(390, 3, [strip], Infinity);
+assert.equal(phone.start, strip);
+assert.ok(phone.pitch > 44 && phone.thickness > 10 && phone.thickness <= 14);
 assert.deepEqual(lanes.map((lane) => lane.key), ["nvr|1", "nvr|0", "nvr|3", "other|0"]);
 assert.deepEqual(lanes.map((lane) => lane.rows.length), [1, 2, 0, 1]);
 assert.deepEqual(lanes.map((lane) => lane.blocks.length), [1, 1, 0, 1]);

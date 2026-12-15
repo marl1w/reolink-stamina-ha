@@ -18,6 +18,7 @@ import {
   SPLIT_MIN_WIDTH,
   clampPlayerWidth,
   dockWidth,
+  isPhone,
   openingPlayerWidth,
   splitFits,
   sharedWidth,
@@ -149,6 +150,16 @@ test("the opening width fits the smallest split there is", () => {
   const width = openingPlayerWidth(total);
   assert.ok(width >= PLAYER_MIN, `${width} is below the player's own floor`);
   assert.ok(total - width >= LIST_MIN, `${total - width} leaves the rows too little`);
+});
+
+test("a phone is a phone either way up, and a tablet or desktop is not", () => {
+  assert.equal(isPhone(390, 844), true);
+  assert.equal(isPhone(844, 390), true);
+  assert.equal(isPhone(375, 667), true);
+  assert.equal(isPhone(768, 1024), false, "a tablet held upright keeps its layout");
+  assert.equal(isPhone(1024, 768), false, "a tablet held sideways splits");
+  assert.equal(isPhone(1600, 900), false);
+  assert.equal(isPhone(0, 0), false, "nothing measured yet is not a phone");
 });
 
 process.stdout.write(`\n  ${ran - failures}/${ran} split checks passed\n`);

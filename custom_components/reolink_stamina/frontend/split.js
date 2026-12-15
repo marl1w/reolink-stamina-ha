@@ -64,6 +64,17 @@ export function splitFits(width, height) {
 }
 
 /**
+ * Shorter than this on its short side and the panel is on a phone. The short side, so a
+ * phone held sideways (844x390) is still a phone and a tablet held upright (768x1024) is not.
+ */
+export const PHONE_MAX = 600;
+
+/** A phone: the overlay layout, on a panel whose short side is a phone's. */
+export function isPhone(width, height) {
+  return !splitFits(width, height) && width > 0 && Math.min(width, height) < PHONE_MAX;
+}
+
+/**
  * Where the optional timeline goes: `"docked"` as a column of its own, `"floating"` over the
  * panel when there is no room for one without squeezing the list or the player, or `null`
  * while it is closed.

@@ -36,6 +36,15 @@ const LABEL_FONT = "10px ui-monospace,monospace";
 const NAME_FONT = "600 11px system-ui,sans-serif";
 /** The tallest the band of names gets; longer names end in an ellipsis. */
 const NAMES_MAX = 84;
+/** On a phone's full-screen timeline: a point larger, and the room to show more of each. */
+const NAME_FONT_PHONE = "600 12px system-ui,sans-serif";
+const NAMES_MAX_PHONE = 112;
+/** A lane at least this wide sets its camera's name across, ending in an ellipsis if it must. */
+const NAME_FLAT = 64;
+/** The least a fingertip should have to aim at, in either direction (Apple's 44pt). */
+const TOUCH = 44;
+/** How far apart two fingers move, as a ratio, for one step of zoom. */
+const PINCH_STEP = 1.45;
 
 let measure;
 /** How wide `text` is set in `font`, in pixels. */
@@ -170,6 +179,35 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .hit small { grid-column:2; font-size:10px; color:var(--rv-text-dim); }
 .hit.approx time { color:var(--rv-text-dim); }
 @media (pointer: coarse) { .hit { min-height:34px; } }
+/* Phone. Touch-sized controls, and the readout that follows a finger dragging the ruler. */
+:host([phone]) header .icon-btn { width:${TOUCH}px; height:${TOUCH}px; --mdc-icon-size:22px; }
+:host([phone]) footer button { min-height:${TOUCH}px; padding:0 10px; font-size:13px; }
+:host([phone]) .name { font:${NAME_FONT_PHONE}; }
+.names.flat .name { justify-content:flex-end; }
+.names.flat .name span { writing-mode:horizontal-tb; transform:none; max-width:100%; max-height:none; }
+.scrub { position:absolute; top:8px; left:50%; z-index:4; transform:translateX(-50%); max-width:calc(100% - 16px);
+  box-sizing:border-box; padding:6px 12px; border-radius:var(--rv-radius-pill); pointer-events:none;
+  background:#c62828; color:white; font:600 14px system-ui,sans-serif; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; box-shadow:var(--rv-shadow); }
+.scrub[hidden] { display:none; }
+.scrub time { font:600 14px ui-monospace,monospace; }
+/* A phone held sideways has about 220px under the toolbar, so the footer's buttons join the
+   header's row and the ruler keeps the rest. */
+@media (orientation: landscape) {
+  :host([full]:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto;
+    grid-template-rows:auto auto minmax(0,1fr); }
+  :host([full]) header { grid-area:1 / 1; }
+  :host([full]) footer { grid-area:1 / 2; border-top:none; border-bottom:1px solid var(--rv-line); gap:4px; }
+  :host([full]) .names { grid-area:2 / 1 / 3 / 3; }
+  :host([full]) .track { grid-area:3 / 1 / 4 / 3; }
+}
+/* The full-screen timeline's popover: a sheet across the ruler, at whichever end the tapped
+   marker is not, so the marker stays in view and tapping it again still plays. */
+.pop.sheet { left:6px; right:6px; max-width:none; padding:6px; border-radius:14px; font-size:14px; }
+.pop.sheet .hit { min-height:${TOUCH}px; grid-template-columns:22px minmax(0,1fr); }
+.pop.sheet .hit .chip { width:22px; height:22px; }
+.pop.sheet .hit time { font-size:12px; }
+.pop.sheet strong { padding:6px 8px 4px; font-size:13px; }
 footer { display:flex; justify-content:space-between; align-items:center; padding:0 2px;
   border-top:1px solid var(--rv-line); font-size:12px; }
 footer button { color:var(--rv-accent); padding:8px 4px; white-space:nowrap; }
@@ -213,6 +251,11 @@ class RecordingTimeline extends HTMLElement {
     this._tipName = el("div");
     this._tipTime = el("time");
     this._tip = el("div", { class: "camera-tip", role: "tooltip", hidden: true }, this._tipName, this._tipTime);
+    this._scrubName = el("span");
+    this._scrubTime = el("time");
+    this._scrub = el("div", { class: "scrub", hidden: true, "aria-hidden": "true" }, this._scrubName, this._scrubTime);
+    /** Touches on the ruler, by pointer id, for the pinch. */
+    this._touches = new Map();
     this._tags = new Map();
     this._pop = el("div", { class: "pop", role: "group", "aria-label": "Detection times", hidden: true,
       onfocusout: (e) => this._blurred(e) });
@@ -228,9 +271,9 @@ class RecordingTimeline extends HTMLElement {
       },
       onpointermove: (e) => this._move(e),
       onpointerup: (e) => this._up(e),
-      onpointercancel: () => this._follow(),
+      onpointercancel: (e) => this._cancelPointer(e),
       onkeydown: (e) => this._key(e),
-    }, this._layer, el("div", { class: "needle" }, this._stamp), this._tip, this._pop);
+    }, this._layer, el("div", { class: "needle" }, this._stamp), this._tip, this._scrub, this._pop);
     this._track.addEventListener("wheel", (e) => {
       // The popover scrolls its own list; the ruler stays where it is.
       if (e.target.closest?.(".pop")) return;
@@ -247,12 +290,14 @@ class RecordingTimeline extends HTMLElement {
     }, icon("mdi:close"));
     this._now = el("button", { text: "Now playing", onclick: () => this._follow() });
     this._latest = el("button", { text: "Latest", onclick: () => this._select(this._rows[0].row, 0) });
+    // A phone's way back to the top after scrolling into last week: look, without playing.
+    this._jump = el("button", { text: "Jump to now", hidden: true, onclick: () => this._jumpNow() });
     this.shadowRoot.append(
       el("header", {}, this._camera, close,
         el("div", { class: "tools" }, this._day, this._out, this._scaleLabel, this._in)),
       this._names,
       this._track,
-      el("footer", {}, this._now, this._latest),
+      el("footer", {}, this._now, this._jump, this._latest),
     );
     this._resize = new ResizeObserver(() => this._draw());
     this._escape = (e) => {
@@ -369,9 +414,31 @@ class RecordingTimeline extends HTMLElement {
     }
     this._selected = row;
     this._playingId = playingId;
+    if (playingId) this._recent = playingId;
+    // Highlighted lane and recording: the one playing, or on a phone, the one just closed.
+    this._marked = playingId ?? (this._phone && this._recent === row.id ? row.id : null);
     this._now.disabled = playingId !== row.id;
     this._latest.disabled = !this._rows.length;
     this._draw();
+  }
+
+  /**
+   * On a phone: touch-sized controls, pinch to zoom, the scrub readout, and the last recording
+   * played stays marked after the player closes so the way back is obvious.
+   */
+  set phone(phone) {
+    if (this._phone === phone) return;
+    this._phone = phone;
+    this.toggleAttribute("phone", phone);
+    this._jump.hidden = !phone;
+  }
+
+  /** On a phone with nothing playing: the timeline is the whole view, lanes as wide as it is. */
+  set full(full) {
+    if (this._full === full) return;
+    this._full = full;
+    this.toggleAttribute("full", full);
+    this._closePop();
   }
 
   /** Forget where the ruler was, so the next update scrolls to the row it is given. */
@@ -405,6 +472,7 @@ class RecordingTimeline extends HTMLElement {
 
   _cancel() {
     clearTimeout(this._timer);
+    this._scrub.hidden = true;
     this._endMotion();
     cancelAnimationFrame(this._frame);
     this._frame = null;
@@ -421,14 +489,24 @@ class RecordingTimeline extends HTMLElement {
 
   _down(e) {
     this._pointer = e.pointerType;
+    if (this._phone && e.pointerType === "touch" && !e.target.closest(".pop")) {
+      // The first finger of a gesture starts the count again, whatever an earlier one lost.
+      if (e.isPrimary) this._touches.clear();
+      this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this._touches.size === 2) return this._startPinch(e);
+      if (this._pinch) return;
+    }
     if (!e.target.closest(".tag, .pop")) this._dismiss();
-    if (e.button !== 0 || !e.isPrimary || e.target.closest("button, .pop")) return;
+    // A phone's lanes are mostly markers, so a finger that lands on one and moves is still
+    // scrubbing. Left uncaptured until it moves, so a tap stays the marker's own click.
+    const onTag = this._phone && e.pointerType === "touch" && Boolean(e.target.closest(".tag"));
+    if (e.button !== 0 || !e.isPrimary || (!onTag && e.target.closest("button, .pop"))) return;
     this._cancel();
     this._browsing = true;
     const x = e.clientX - this._track.getBoundingClientRect().left;
     this._lane = this._lanes.find((lane) => Math.abs(lane.x - x) <= this._pitch / 2) || this._current;
-    this._track.setPointerCapture(e.pointerId);
-    this._drag = { id: e.pointerId, y: e.clientY, center: this._center };
+    if (!onTag) this._track.setPointerCapture(e.pointerId);
+    this._drag = { id: e.pointerId, y: e.clientY, center: this._center, tag: onTag };
   }
 
   _move(e) {
@@ -436,10 +514,19 @@ class RecordingTimeline extends HTMLElement {
       this._hover(e);
       return;
     }
+    if (this._pinch) return this._pinchMove(e);
     if (this._drag?.id !== e.pointerId) return;
     const dy = e.clientY - this._drag.y;
     if (!this._drag.moved && Math.abs(dy) < 4) return;
-    if (!this._drag.moved) this._startMotion();
+    if (!this._drag.moved) {
+      if (this._drag.tag) this._track.setPointerCapture(e.pointerId);
+      this._startMotion();
+      // Dragging is scrubbing: say which camera and what time the finger will land on.
+      if (this._phone) {
+        this._scrubName.textContent = this._lanes.length > 1 ? this._lane.name + " · " : "";
+        this._scrub.hidden = false;
+      }
+    }
     this._drag.moved = true;
     this._center = this._clamp(this._drag.center + dy * this._scale);
     this._queueSlide();
@@ -464,8 +551,29 @@ class RecordingTimeline extends HTMLElement {
   }
 
   _up(e) {
+    this._touches.delete(e.pointerId);
+    if (this._pinch) {
+      if (!this._touches.size) this._endPinch();
+      return;
+    }
     if (this._drag?.id !== e.pointerId) return;
+    this._scrub.hidden = true;
+    if (!this._drag.moved && this._drag.tag) {
+      // A tap on a marker: its click opens or plays it.
+      this._drag = null;
+      this._browsing = false;
+      return;
+    }
     if (!this._drag.moved && Math.abs(e.clientY - this._drag.y) < 4) {
+      // A finger is wider than a marker: a tap that lands near one opens it rather than
+      // playing whatever is under the finger.
+      const near = this._phone && this._nearestTag(e.clientX, e.clientY);
+      if (near) {
+        this._drag = null;
+        this._browsing = false;
+        this._showPop(near, true);
+        return;
+      }
       const box = this._track.getBoundingClientRect();
       this._pan(timeAt(this._drag.center, e.clientY - box.top - box.height / 2, this._scale));
     } else {
@@ -476,6 +584,79 @@ class RecordingTimeline extends HTMLElement {
     }
     this._drag = null;
     this._commit();
+  }
+
+  _cancelPointer(e) {
+    this._touches.delete(e.pointerId);
+    if (this._pinch) {
+      if (!this._touches.size) this._endPinch();
+      return;
+    }
+    this._follow();
+  }
+
+  /**
+   * Two fingers on the ruler zoom it, a step at a time through the same scales the buttons
+   * use, about the time at the needle. Whatever the first finger had started to drag is put
+   * back, so a pinch never scrubs or plays anything.
+   */
+  _startPinch(e) {
+    this._track.setPointerCapture(e.pointerId);
+    const center = this._drag?.center;
+    this._cancel();
+    this._scrub.hidden = true;
+    if (center != null) this._center = center;
+    this._dismiss();
+    const [a, b] = [...this._touches.values()];
+    this._pinch = { distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), zoom: this._zoom };
+    this._draw();
+  }
+
+  _pinchMove(e) {
+    if (!this._touches.has(e.pointerId)) return;
+    this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this._touches.size < 2) return;
+    const [a, b] = [...this._touches.values()];
+    const steps = Math.round(Math.log(Math.hypot(a.x - b.x, a.y - b.y) / this._pinch.distance) / Math.log(PINCH_STEP));
+    // Fingers apart is closer in, which is the lower index: fewer minutes between labels.
+    const zoom = Math.max(0, Math.min(ZOOM_MINUTES.length - 1, this._pinch.zoom - steps));
+    if (zoom === this._zoom) return;
+    this._zoom = zoom;
+    this._draw();
+  }
+
+  _endPinch() {
+    this._pinch = null;
+    saveZoom(this._zoom);
+  }
+
+  /** The marker within a fingertip of a tap: in the lane under it, and half a target either way. */
+  _nearestTag(clientX, clientY) {
+    const box = this._track.getBoundingClientRect();
+    const x = clientX - box.left;
+    const y = clientY - box.top;
+    const multi = this._lanes.length > 1;
+    if (multi ? !this._lanes.some((lane) => Math.abs(lane.x - x) <= this._pitch / 2) : x < BAR - 8) return null;
+    const delta = (this._center - this._origin) / this._scale;
+    let best = null;
+    let distance = TOUCH / 2;
+    for (const [key, { tag }] of this._tags) {
+      if (multi && Math.abs(tag.x - x) > Math.max(this._pitch, CHIP) / 2) continue;
+      const away = Math.abs(tag.top + delta + CHIP / 2 - y);
+      if (away <= distance) {
+        best = key;
+        distance = away;
+      }
+    }
+    return best;
+  }
+
+  /** Bring the newest footage into view near the top of the ruler, without playing it. */
+  _jumpNow() {
+    this._cancel();
+    this._dismiss();
+    this._lane = this._current;
+    this._pan(this._last - this._track.clientHeight * 0.3 * this._scale);
   }
 
   _key(e) {
@@ -552,7 +733,7 @@ class RecordingTimeline extends HTMLElement {
     const chips = icons.map((kind) => el("span", { class: "chip", dataset: { tone: triggerMeta(kind).tone } },
       !dot && icon(triggerMeta(kind).icon)));
     if (hits.length > 1 && !multi) chips[0].append(el("span", { class: "count", text: String(hits.length), "aria-hidden": "true" }));
-    const active = hits.some((hit) => hit.row.id === this._playingId);
+    const active = hits.some((hit) => hit.row.id === this._marked);
     return el("button", {
       class: `tag${multi ? " lane" : ""}${dot ? " dot" : ""}${active ? " active" : ""}${lead.exact ? "" : " approx"}`,
       style: { top: tag.top + "px", left: multi ? tag.x + "px" : "", width: multi ? Math.min(CHIP, this._pitch) + "px" : "" },
@@ -758,6 +939,34 @@ class RecordingTimeline extends HTMLElement {
    */
   _place(tag) {
     const pop = this._pop;
+    pop.classList.toggle("sheet", Boolean(this._full));
+    if (this._full) {
+      // The timeline is the whole view here, so the track is the screen: a sheet across it,
+      // at the end away from the marker, capped at a little over half its height. Held
+      // sideways the ruler is too short for that, so the sheet takes the half the marker is
+      // not in, full height.
+      this._unlift();
+      const height = this._track.clientHeight;
+      const width = this._track.clientWidth;
+      if (width > height * 1.3) {
+        const right = (this._tags.get(this._popKey)?.tag.x ?? 0) < width / 2;
+        const side = Math.min(360, Math.floor(width / 2) - 12) + "px";
+        Object.assign(pop.style, {
+          top: "6px", bottom: "auto", maxHeight: height - 12 + "px",
+          left: right ? "auto" : "6px", right: right ? "6px" : "auto", width: side,
+        });
+        return;
+      }
+      const low = tag.top + CHIP / 2 > height / 2;
+      const room = low ? tag.top - 12 : height - tag.top - CHIP - 12;
+      Object.assign(pop.style, {
+        maxHeight: Math.max(TOUCH * 2, Math.min(Math.round(height * 0.55), room)) + "px",
+        top: low ? "6px" : "auto", bottom: low ? "auto" : "6px",
+        left: "", right: "", width: "",
+      });
+      return;
+    }
+    if (pop.style.bottom) for (const name of ["bottom", "left", "right", "width"]) pop.style.removeProperty(name);
     // Its whole list, measured in place: redrawn every second while playing, and hiding it
     // to measure would throw away how far it has been scrolled.
     const size = Math.min(280, pop.scrollHeight + 2);
@@ -835,7 +1044,7 @@ class RecordingTimeline extends HTMLElement {
     const multi = count > 1;
     this._layer.classList.toggle("multi", multi);
     const strips = this._labelStrips;
-    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock]) : null;
+    const lanes = multi ? laneLayout(width, count, [strips.full, strips.clock], this._full ? Infinity : undefined) : null;
     const left = multi ? lanes.start : BAR;
     this._pitch = multi ? lanes.pitch : BAR_WIDTH;
     const thickness = multi ? lanes.thickness : BAR_WIDTH;
@@ -856,7 +1065,7 @@ class RecordingTimeline extends HTMLElement {
       nodes.push(lane.rail);
       lane.x = left + (i + 0.5) * this._pitch;
       for (const { start, end } of lane.blocks) bar(lane, start, end, "segment");
-      if (lane === this._current && this._playingId === this._selected.id) {
+      if (lane === this._current && this._marked === this._selected.id) {
         lane.rail.classList.add("selected");
         bar(lane, Date.parse(this._selected.start), Date.parse(this._selected.end), "segment active");
       }
@@ -912,13 +1121,13 @@ class RecordingTimeline extends HTMLElement {
    * playback leave it alone; only the selected lane is restated.
    */
   _placeNames(layout) {
-    const key = layout ? `${layout.start}|${layout.pitch}|` + this._lanes.map((lane) => lane.key + "=" + lane.name).join("|") : "";
+    const key = layout ? `${layout.start}|${layout.pitch}|${Boolean(this._phone)}|${Boolean(this._full)}|` + this._lanes.map((lane) => lane.key + "=" + lane.name).join("|") : "";
     if (key !== this._nameKey) {
       this._nameKey = key;
       this._buildNames(layout);
     }
     if (layout) this._sizeNames();
-    const selected = this._playingId === this._selected?.id ? this._current?.key : null;
+    const selected = this._marked === this._selected?.id ? this._current?.key : null;
     for (const [lane, node] of this._nameNodes) node.classList.toggle("selected", lane === selected);
   }
 
@@ -930,8 +1139,8 @@ class RecordingTimeline extends HTMLElement {
   _sizeNames() {
     const band = this._names;
     const total = this._track.clientHeight + (band.hidden ? 0 : band.offsetHeight);
-    const fit = Math.min(this._namesWant, Math.floor(total / 3));
-    const hide = fit < 32;
+    const fit = this._names.classList.contains("flat") ? this._namesWant : Math.min(this._namesWant, Math.floor(total / 3));
+    const hide = fit < 20 || (fit < 32 && !this._names.classList.contains("flat"));
     if (band.hidden !== hide) band.hidden = hide;
     if (!hide && band.style.height !== fit + "px") band.style.height = fit + "px";
   }
@@ -942,8 +1151,13 @@ class RecordingTimeline extends HTMLElement {
     this._names.hidden = !layout;
     if (!layout) return this._names.replaceChildren();
     this._names.style.setProperty("--thickness", layout.thickness + "px");
-    const longest = Math.max(...this._lanes.map((lane) => textWidth(lane.name, NAME_FONT)));
-    this._namesWant = Math.round(Math.max(36, Math.min(NAMES_MAX, longest + 18)));
+    const font = this._phone ? NAME_FONT_PHONE : NAME_FONT;
+    const longest = Math.max(...this._lanes.map((lane) => textWidth(lane.name, font)));
+    // Lanes wide enough for every name set across read far better than names on end, and
+    // the full-screen timeline on a phone often has them: three cameras, or ten held sideways.
+    const flat = Boolean(this._full) && (longest <= layout.pitch - 6 || layout.pitch >= NAME_FLAT);
+    this._names.classList.toggle("flat", flat);
+    this._namesWant = flat ? 26 : Math.round(Math.max(36, Math.min(this._phone ? NAMES_MAX_PHONE : NAMES_MAX, longest + 18)));
     this._names.replaceChildren(...this._lanes.map((lane, i) => {
       const node = el("div", {
         class: "name", title: lane.name, dataset: { key: lane.key },
@@ -1003,6 +1217,7 @@ class RecordingTimeline extends HTMLElement {
     const gap = !recordingAt(this._lane.rows, this._center);
     this._stamp.textContent = stamp;
     this._stamp.toggleAttribute("data-gap", gap);
+    if (!this._scrub.hidden) this._scrubTime.textContent = gap ? stamp + " · Gap" : stamp;
     this._day.textContent = this._clocks.date.format(this._center);
     this._track.setAttribute("aria-valuemin", this._first);
     this._track.setAttribute("aria-valuemax", this._last);

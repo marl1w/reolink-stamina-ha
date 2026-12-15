@@ -66,19 +66,21 @@ const LANE_LEFT = 8;
  * lists the strips to try keeping, widest first; the first that still leaves every lane wide
  * enough for its icon wins. When none does, the lanes take the whole column again and run
  * under the labels. Recording bars thicken with the room each lane has, and stay thin while
- * the markers are dots.
+ * the markers are dots. `max` caps the pitch; a phone's full-screen timeline lifts it so the
+ * lanes, and the fingers aiming at them, get all the width there is.
  */
-export function laneLayout(width, count, clear = []) {
+export function laneLayout(width, count, clear = [], max = LANE_MAX) {
   let pitch = null;
   for (const reserve of clear) {
     const fits = (width - reserve - LANE_RIGHT) / count;
     if (fits >= LANE_DOT) {
-      pitch = Math.min(LANE_MAX, fits);
+      pitch = Math.min(max, fits);
       break;
     }
   }
   pitch ??= Math.max(1, Math.min(LANE_FIT, (width - LANE_LEFT - LANE_RIGHT) / count));
-  const thickness = pitch < LANE_DOT ? Math.min(4, pitch * 0.65) : Math.min(10, Math.max(4, Math.round(pitch * 0.3)));
+  const thickness = pitch < LANE_DOT ? Math.min(4, pitch * 0.65)
+    : Math.min(max > LANE_MAX ? 14 : 10, Math.max(4, Math.round(pitch * 0.3)));
   return { start: width - LANE_RIGHT - count * pitch, pitch, thickness };
 }
 
