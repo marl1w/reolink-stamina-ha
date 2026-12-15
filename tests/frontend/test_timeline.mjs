@@ -302,3 +302,35 @@ assert.equal(timeline._now.disabled, true);
 timeline.update(picker, { ...row, start: "unknown" }, null);
 assert.equal(timeline.row, next);
 assert.ok(Number.isFinite(timeline._center));
+
+// Switching modes comes back to the same camera and instant.
+{
+  const resume = new StaminaStore({});
+  resume._resubscribe = () => {};
+  resume._persist = () => {};
+  const slice = (id, from, to, kinds = []) => ({ ...row, id, start: from, end: to, kinds, triggers: kinds, playable: true });
+  const a = slice("a", "2026-11-01T10:00:00-05:00", "2026-11-01T10:05:00-05:00");
+  const b = slice("b", "2026-11-01T10:05:00-05:00", "2026-11-01T10:10:00-05:00");
+  const detection = slice("d", "2026-11-01T10:20:00-05:00", "2026-11-01T10:25:00-05:00", ["person"]);
+  const at = Date.parse("2026-11-01T10:07:30-05:00");
+  resume.whereAmI = () => ({ entry_id: "nvr", channel: 0, time: at, playing: true });
+  resume.toggleRecordings();
+  assert.equal(resume.allRecordings, true);
+  resume._onEventsMessage({ type: "snapshot", buckets: [{ key: "k", entry_id: "nvr", channel: 0, date: "2026-11-01", loaded: true, updating: false, events: [a, b] }] });
+  assert.equal(resume.selectedEventId, "b");
+  assert.deepEqual(resume.resumed, { id: "b", seek: 150, play: true });
+  // Back to detections with only the ruler showing: the nearest detection, no seek, not played.
+  resume.resumed = null;
+  resume.selectedEventId = null;
+  resume.whereAmI = () => ({ entry_id: "nvr", channel: 0, time: at, playing: false });
+  resume.toggleRecordings();
+  resume._onEventsMessage({ type: "snapshot", buckets: [{ key: "k", entry_id: "nvr", channel: 0, date: "2026-11-01", loaded: true, updating: false, events: [detection] }] });
+  assert.equal(resume.selectedEventId, null);
+  assert.deepEqual(resume.resumed, { id: "d", seek: null, play: false });
+  // A day still loading is waited for.
+  resume.toggleRecordings();
+  resume._onEventsMessage({ type: "snapshot", buckets: [{ key: "k", entry_id: "nvr", channel: 0, date: "2026-11-01", loaded: false, updating: true, events: [] }] });
+  assert.equal(resume.resumed, null);
+  resume._onEventsMessage({ type: "patch", bucket: { key: "k", entry_id: "nvr", channel: 0, date: "2026-11-01", loaded: true, updating: false, events: [a, b] } });
+  assert.equal(resume.resumed.id, "b");
+}

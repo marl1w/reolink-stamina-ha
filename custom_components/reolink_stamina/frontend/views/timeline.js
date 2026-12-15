@@ -95,11 +95,30 @@ header .icon-btn { width:30px; height:30px; --mdc-icon-size:20px; }
 .tools { grid-column:1 / -1; display:flex; align-items:center; gap:0; padding-bottom:2px; }
 .day { flex:1; min-width:0; font-size:12px; color:var(--rv-text-dim); white-space:nowrap;
   overflow:hidden; text-overflow:ellipsis; }
+/* Go to a moment: a date and a time, filled in with wherever the needle is. */
+.goto { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:4px 0 6px; }
+.goto[hidden] { display:none; }
+.goto input { min-width:0; flex:1 1 7.5em; box-sizing:border-box; height:30px; padding:0 6px;
+  font:12px ui-monospace,monospace; color:var(--rv-text); background:var(--rv-surface-sunken);
+  border:1px solid var(--rv-line); border-radius:var(--rv-radius-sm); color-scheme:light dark; }
+.goto input:focus-visible { outline:2px solid var(--rv-accent); outline-offset:1px; }
+.goto .btn { padding:5px 12px; font-size:12px; }
+.goto .note { flex-basis:100%; font-size:11px; color:var(--rv-text-dim); }
+.goto .note:empty { display:none; }
 .scale { font:11px ui-monospace,monospace; color:var(--rv-text-dim); min-width:4ch; text-align:center; }
 .track { flex:1; min-height:0; position:relative; overflow:clip; touch-action:none;
   cursor:grab; user-select:none; font:11px ui-monospace,monospace; }
 .ruler { position:absolute; inset:0; z-index:1; }
 .track:active { cursor:grabbing; }
+/* On a lane the notch marks the moment, so the hand gets out of its way until a press. */
+.track.notching:not(:active) { cursor:none; }
+.hover-notch { position:absolute; top:-1px; left:0; z-index:3; height:0; pointer-events:none;
+  border-top:2px solid var(--rv-accent); box-shadow:0 0 0 1px var(--rv-surface); }
+.hover-notch[hidden] { display:none; }
+.hover-notch::before, .hover-notch::after { content:""; position:absolute; top:-5px;
+  border:4px solid transparent; }
+.hover-notch::before { left:-8px; border-left-color:var(--rv-accent); }
+.hover-notch::after { right:-8px; border-right-color:var(--rv-accent); }
 .tick,.segment,.needle,.tag,.pop,.leaders { position:absolute; }
 .tick { left:0; right:0; border-top:1px solid var(--rv-line); }
 .tick::before { content:""; position:absolute; width:4px; top:0; height:120px;
@@ -218,6 +237,8 @@ footer button { color:var(--rv-accent); padding:8px 4px; white-space:nowrap; }
   .tools { flex:1; order:1; padding:0; }
   .day { text-align:right; padding-right:4px; }
   header .close { order:2; }
+  header { flex-wrap:wrap; }
+  .goto { order:3; flex-basis:100%; }
 }
 `;
 
@@ -251,6 +272,8 @@ class RecordingTimeline extends HTMLElement {
     this._tipName = el("div");
     this._tipTime = el("time");
     this._tip = el("div", { class: "camera-tip", role: "tooltip", hidden: true }, this._tipName, this._tipTime);
+    // Where on the hovered lane the tooltip's time is: the pointer itself stands aside.
+    this._notch = el("div", { class: "hover-notch", hidden: true, "aria-hidden": "true" });
     this._scrubName = el("span");
     this._scrubTime = el("time");
     this._scrub = el("div", { class: "scrub", hidden: true, "aria-hidden": "true" }, this._scrubName, this._scrubTime);
@@ -273,7 +296,7 @@ class RecordingTimeline extends HTMLElement {
       onpointerup: (e) => this._up(e),
       onpointercancel: (e) => this._cancelPointer(e),
       onkeydown: (e) => this._key(e),
-    }, this._layer, el("div", { class: "needle" }, this._stamp), this._tip, this._scrub, this._pop);
+    }, this._layer, el("div", { class: "needle" }, this._stamp), this._notch, this._tip, this._scrub, this._pop);
     this._track.addEventListener("wheel", (e) => {
       // The popover scrolls its own list; the ruler stays where it is.
       if (e.target.closest?.(".pop")) return;
@@ -283,6 +306,28 @@ class RecordingTimeline extends HTMLElement {
       this._browse(this._center - e.deltaY * (e.deltaMode ? 16 : 1) * this._scale);
     }, { passive: false });
     this._day = el("span", { class: "day" });
+    this._gotoDate = el("input", { type: "date", "aria-label": "Date", required: true });
+    this._gotoTime = el("input", { type: "time", step: "1", "aria-label": "Time", required: true });
+    this._gotoNote = el("span", { class: "note", role: "status" });
+    this._goto = el("form", {
+      class: "goto", hidden: true, "aria-label": "Go to a time",
+      onsubmit: (e) => {
+        e.preventDefault();
+        this._goTo();
+      },
+      onkeydown: (e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        this._toggleGoto(false);
+      },
+    }, this._gotoDate, this._gotoTime,
+      el("button", { type: "submit", class: "btn btn--primary", text: "Go" }),
+      this._gotoNote);
+    this._gotoButton = el("button", {
+      class: "icon-btn goto-open", title: "Go to a time", "aria-label": "Go to a time", "aria-expanded": "false",
+      onclick: () => this._toggleGoto(this._goto.hidden),
+    }, icon("mdi:calendar-clock"));
     this._scaleLabel = el("span", { class: "scale" });
     const close = el("button", {
       class: "icon-btn close", title: "Close timeline", "aria-label": "Close timeline",
@@ -294,7 +339,8 @@ class RecordingTimeline extends HTMLElement {
     this._jump = el("button", { text: "Jump to now", hidden: true, onclick: () => this._jumpNow() });
     this.shadowRoot.append(
       el("header", {}, this._camera, close,
-        el("div", { class: "tools" }, this._day, this._out, this._scaleLabel, this._in)),
+        el("div", { class: "tools" }, this._day, this._gotoButton, this._out, this._scaleLabel, this._in),
+        this._goto),
       this._names,
       this._track,
       el("footer", {}, this._now, this._jump, this._latest),
@@ -357,7 +403,7 @@ class RecordingTimeline extends HTMLElement {
   update(store, row, playingId, locale, pending) {
     this._useLocale(locale);
     if (!row) {
-      this._tip.hidden = true;
+      this._setTip(true);
       this._cancel();
       this._selected = null;
       this._playingId = null;
@@ -439,6 +485,17 @@ class RecordingTimeline extends HTMLElement {
     this._full = full;
     this.toggleAttribute("full", full);
     this._closePop();
+  }
+
+  /** The instant under the needle, or NaN while nothing is drawn. */
+  get centerTime() {
+    return this._selected ? this._center : NaN;
+  }
+
+  /** The camera of the lane last pressed or playing, as `{entry_id, channel}`. */
+  laneAt() {
+    const row = (this._lane || this._current)?.rows[0]?.row;
+    return row ? { entry_id: row.entry_id, channel: row.channel } : null;
   }
 
   /** Forget where the ruler was, so the next update scrolls to the row it is given. */
@@ -652,6 +709,51 @@ class RecordingTimeline extends HTMLElement {
   }
 
   /** Bring the newest footage into view near the top of the ruler, without playing it. */
+  _toggleGoto(open) {
+    this._goto.hidden = !open;
+    this._gotoButton.setAttribute("aria-expanded", String(open));
+    this._gotoNote.textContent = "";
+    if (!open) return this._quietly(() => this._gotoButton.focus());
+    const at = new Date(Number.isFinite(this._center) ? this._center : Date.now());
+    const pad = (n) => String(n).padStart(2, "0");
+    this._gotoDate.value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+    this._gotoTime.value = `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+    const today = new Date();
+    this._gotoDate.max = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    this._gotoTime.focus();
+    this._gotoTime.select?.();
+  }
+
+  /**
+   * Move the needle to the typed moment on the lane in use, as a drag there would. A day
+   * outside what is loaded is handed to the panel, which loads it and comes back here.
+   */
+  _goTo() {
+    const [year, month, day] = this._gotoDate.value.split("-").map(Number);
+    const [hours, minutes, seconds = 0] = this._gotoTime.value.split(":").map(Number);
+    const time = new Date(year, month - 1, day, hours, minutes, seconds).getTime();
+    if (!Number.isFinite(time)) return;
+    if (time > Date.now()) {
+      this._gotoNote.textContent = "That is in the future.";
+      return;
+    }
+    this._toggleGoto(false);
+    const lane = this._lane || this._current;
+    const camera = lane?.rows[0]?.row || this._selected;
+    if (Number.isFinite(this._first) && time >= this._first && time < this._last) {
+      this._cancel();
+      this._dismiss();
+      this._lane = lane;
+      this._browsing = true;
+      this._pan(time);
+      this._commit();
+      return;
+    }
+    this.dispatchEvent(new CustomEvent("timeline-goto", {
+      detail: { entry_id: camera?.entry_id, channel: camera?.channel, time },
+    }));
+  }
+
   _jumpNow() {
     this._cancel();
     this._dismiss();
@@ -785,7 +887,7 @@ class RecordingTimeline extends HTMLElement {
       }
       this._names.classList.toggle("has-hover", Boolean(name));
     }
-    if (!rail) this._tip.hidden = true;
+    if (!rail) this._setTip(true);
   }
 
   _pointerTime() {
@@ -809,7 +911,7 @@ class RecordingTimeline extends HTMLElement {
     const rail = this._tags.get(key)?.tag.rail || e.target.closest(".rail");
     const box = rail && !key ? this._track.getBoundingClientRect() : null;
     this._highlight(rail);
-    this._tip.hidden = !rail || Boolean(key);
+    this._setTip(!rail || Boolean(key));
     if (box) {
       if (this._tipName.textContent !== rail.dataset.name) this._tipName.textContent = rail.dataset.name;
       const y = e.clientY - box.top;
@@ -835,8 +937,19 @@ class RecordingTimeline extends HTMLElement {
    * so it never clips at the right edge or the top. Below the pointer only when there is no
    * room above it.
    */
+  _setTip(hidden) {
+    this._tip.hidden = hidden;
+    this._notch.hidden = hidden;
+    this._track.classList.toggle("notching", !hidden);
+  }
+
   _placeTip(rail, y, width) {
     const lane = this._lanes.find((item) => item.rail === rail);
+    if (lane) {
+      const span = Math.max(14, Math.min(28, this._pitch));
+      this._notch.style.width = span + "px";
+      this._notch.style.transform = `translate3d(${Math.round(lane.x - span / 2)}px,${Math.round(y)}px,0)`;
+    }
     const tip = this._tip;
     const w = tip.offsetWidth;
     const h = tip.offsetHeight;
@@ -897,7 +1010,7 @@ class RecordingTimeline extends HTMLElement {
   /** Every instant in a tag, newest first like the ruler, each one a way to play it. */
   _showPop(key, pinned) {
     this._cancelHover();
-    this._tip.hidden = true;
+    this._setTip(true);
     clearTimeout(this._popTimer);
     const shown = this._tags.get(key);
     if (!shown) return;

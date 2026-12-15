@@ -339,7 +339,18 @@ export class StaminaStore extends EventTarget {
     this._emit({ events: false });
   }
 
+  /**
+   * Switch between detections and every recording, staying where the user was.
+   *
+   * `whereAmI`, when the panel provides it, says which camera and instant are on screen:
+   * the playing recording and its playhead, or the timeline's ruler. Once the other mode's
+   * rows arrive, the row on that camera holding that instant is brought back, playing if
+   * something was playing, and at the same second.
+   */
   toggleRecordings() {
+    const here = this.whereAmI?.() || null;
+    this._resume = here ? { ...here, until: Date.now() + 60_000 } : null;
+    this.resumed = null;
     this.allRecordings = !this.allRecordings;
     this.buckets.clear();
     this.selectedEventId = null;
@@ -610,6 +621,55 @@ export class StaminaStore extends EventTarget {
     });
   }
 
+  /**
+   * After a mode switch, find the row that holds the instant the user was looking at.
+   *
+   * Waits for that camera's day to load. In detections mode the instant may fall between
+   * detections; then the nearest detection on that camera is shown, without a seek.
+   */
+  _resumeWhereLeft() {
+    const want = this._resume;
+    if (!want) return;
+    if (Date.now() > want.until) {
+      this._resume = null;
+      return;
+    }
+    const day = [...this.buckets.values()].find((bucket) =>
+      bucket.entry_id === want.entry_id && bucket.channel === want.channel &&
+      Date.parse(bucket.date + "T00:00:00") <= want.time && want.time < Date.parse(bucket.date + "T00:00:00") + 86_400_000 + 3_600_000);
+    if (!day?.loaded) return;
+    const rows = this.events.filter((row) => row.playable && row.entry_id === want.entry_id && row.channel === want.channel);
+    let row = rows.find((item) => Date.parse(item.start) <= want.time && want.time < Date.parse(item.end));
+    const exact = Boolean(row);
+    row ??= rows.reduce((best, item) => {
+      const gap = Math.abs(Date.parse(item.start) - want.time);
+      return !best || gap < best.gap ? { item, gap } : best;
+    }, null)?.item;
+    if (!row && day.updating) return;
+    this._resume = null;
+    if (!row) return;
+    const seek = exact ? Math.max(0, Math.floor((want.time - Date.parse(row.start)) / 1000)) : null;
+    this.resumed = { id: row.id, seek, play: want.playing };
+    if (want.playing) this.selectedEventId = row.id;
+  }
+
+  /**
+   * Show a camera at a moment, loading its day first if the range does not hold it. The
+   * recording there plays from that second; in a gap, the nearest recording is shown.
+   */
+  goTo({ entry_id, channel, time }) {
+    this._resume = { entry_id, channel, time, playing: true, until: Date.now() + 60_000 };
+    this.resumed = null;
+    const day = isoDate(new Date(time));
+    if (day < this.startDate || day > this.endDate) {
+      this.setSingleDay(day);
+      return;
+    }
+    this._eventsCache = null;
+    this._resumeWhereLeft();
+    this._emit({ events: false });
+  }
+
   /** Force a refresh of everything currently on screen. */
   refresh() {
     this._resubscribe({ force: true });
@@ -629,6 +689,8 @@ export class StaminaStore extends EventTarget {
     } else {
       return;
     }
+    this._eventsCache = null;
+    this._resumeWhereLeft();
     this._emit();
   }
 

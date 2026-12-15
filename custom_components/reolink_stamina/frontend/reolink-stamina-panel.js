@@ -527,7 +527,9 @@ class ReolinkStaminaPanel extends HTMLElement {
       this._store.selectEvent(row.id);
     });
     this._timeline.addEventListener("timeline-close", () => this._store.toggleTimeline());
+    this._timeline.addEventListener("timeline-goto", ({ detail }) => this._store.goTo(detail));
     this._player.addEventListener("playback-position", ({ detail }) => {
+      this._position = detail;
       this._timeline.position(detail.id, detail.seconds);
     });
     this._split = el("div", { class: "split" }, this._timeline, this._timelineGrip, this._list, this._gutter, this._playerPane);
@@ -768,6 +770,21 @@ class ReolinkStaminaPanel extends HTMLElement {
     this._store.selectEvent(null);
   }
 
+  /** The camera and instant on screen: the playhead, or else the timeline's ruler. */
+  _whereAmI() {
+    const store = this._store;
+    const playing = store?.selectedEvent;
+    if (playing) {
+      const seconds = this._position?.id === playing.id ? this._position.seconds : 0;
+      return { entry_id: playing.entry_id, channel: playing.channel, time: Date.parse(playing.start) + seconds * 1000, playing: true };
+    }
+    const shown = store?.timeline ? this._timeline.row : null;
+    const time = this._timeline.centerTime;
+    if (!shown || !Number.isFinite(time)) return null;
+    const lane = this._timeline.laneAt?.() || { entry_id: shown.entry_id, channel: shown.channel };
+    return { entry_id: lane.entry_id, channel: lane.channel, time, playing: false };
+  }
+
   _doRender() {
     const store = this._store;
     if (!this.isConnected || !store || !this._built) return;
@@ -790,11 +807,21 @@ class ReolinkStaminaPanel extends HTMLElement {
     // Player follows the selection. A selection can disappear when filters change,
     // in which case the player closes rather than showing a clip that is no longer
     // in the list.
+    store.whereAmI ??= () => this._whereAmI();
+    // Back from a switch between detections and every recording, at the same instant.
+    const resumed = store.resumed;
+    if (resumed) {
+      store.resumed = null;
+      if (resumed.seek !== null || resumed.play) this._pendingSeek = { id: resumed.id, seek: resumed.seek, center: true };
+      if (!resumed.play) this._rulerAt = resumed.id;
+    }
     const selected = store.selectedEvent;
-    if (!selected) this._pendingSeek = null;
+    if (!selected) this._pendingSeek = this._rulerAt ? this._pendingSeek : null;
     this._playerPane.hidden = !selected;
     this._applyLayout();
-    const ruler = store.timeline ? rulerRow(store.events, selected, this._timeline.row) : null;
+    const parked = this._rulerAt && !selected ? store.events.find((row) => row.id === this._rulerAt) : null;
+    this._rulerAt = null;
+    const ruler = store.timeline ? parked || rulerRow(store.events, selected, this._timeline.row) : null;
     this._timeline.update(store, ruler, selected?.id, this._hass?.locale, this._pendingSeek);
     this._player.store = store;
     this._player.api = this._api;
