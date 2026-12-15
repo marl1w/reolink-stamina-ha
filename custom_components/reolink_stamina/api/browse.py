@@ -45,6 +45,7 @@ _LOGGER = logging.getLogger(__name__)
         vol.Required("targets"): vol.All(cv.ensure_list, [TARGET_SCHEMA]),
         vol.Required("start_date"): cv.string,
         vol.Required("end_date"): cv.string,
+        vol.Optional("all_recordings", default=False): cv.boolean,
         vol.Optional("force", default=False): cv.boolean,
     }
 )
@@ -77,6 +78,7 @@ def ws_events(
         device.entry_id: device for device in async_discover_devices(hass, include_all_devices=True)
     }
 
+    unlabelled_wanted = options.include_unlabelled or msg["all_recordings"]
     primary = options.browse_stream
     secondary = _secondary_stream(primary)
 
@@ -110,7 +112,6 @@ def ws_events(
         device = devices.get(entry_id)
         camera = _camera_of(entry_id, channel)
 
-        unlabelled_wanted = options.include_unlabelled
         primary_record = cache.peek_day(entry_id, channel, primary, date, unlabelled_wanted)
         secondary_record = cache.peek_day(entry_id, channel, secondary, date, unlabelled_wanted)
 
@@ -147,6 +148,10 @@ def ws_events(
             ],
             continuous=continuous,
         )
+
+        if msg["all_recordings"]:
+            for event in events:
+                event["all_recordings"] = True
 
         age: float | None = None
         if primary_record is not None and primary_record.fetched_at:
@@ -232,7 +237,7 @@ def ws_events(
             primary,
             date,
             options.split_minutes,
-            include_unlabelled=options.include_unlabelled,
+            include_unlabelled=unlabelled_wanted,
             force=force,
         )
 

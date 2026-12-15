@@ -429,8 +429,10 @@ def _rows(detections) -> dict[str, list[dict]]:
         end = start + timedelta(seconds=length)
         date = start.astimezone().date().isoformat()
         counts: dict[str, int] = {}
-        for _, kind, _ in inside:
+        moments: dict[str, list[int]] = {}
+        for at, kind, _ in inside:
             counts[kind] = counts.get(kind, 0) + 1
+            moments.setdefault(kind, []).append(int(at - start.timestamp()))
 
         buckets.setdefault(f"{entry_id}|{channel}|{date}", []).append(
             {
@@ -445,6 +447,7 @@ def _rows(detections) -> dict[str, list[dict]]:
                 "triggers": sorted(counts),
                 "kinds": sorted(counts),
                 "counts": counts,
+                "moments": {kind: sorted(seconds) for kind, seconds in sorted(moments.items())},
                 "size": int(length * 180_000),
                 "size_is_exact": True,
                 "streams": ["sub"],
@@ -862,7 +865,10 @@ HARNESS = """<!doctype html>
             start_date: msg.start_date,
             end_date: msg.end_date,
             truncated: false,
-            buckets: bucketsFor(msg.targets, msg.start_date, msg.end_date),
+            buckets: bucketsFor(msg.targets, msg.start_date, msg.end_date).map(bucket => ({
+              ...bucket,
+              events: bucket.events.map(row => ({ ...row, all_recordings: msg.all_recordings })),
+            })),
           }), 60);
         } else if (type === "calendar") {
           setTimeout(() => callback({

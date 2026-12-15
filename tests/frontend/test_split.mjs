@@ -17,8 +17,13 @@ import {
   PLAYER_MIN,
   SPLIT_MIN_WIDTH,
   clampPlayerWidth,
+  dockWidth,
   openingPlayerWidth,
   splitFits,
+  sharedWidth,
+  timelinePlacement,
+  TIMELINE_WIDTH,
+  TIMELINE_MAX,
 } from "../../custom_components/reolink_stamina/frontend/split.js";
 
 let failures = 0;
@@ -40,6 +45,36 @@ const shared = (panelWidth) => panelWidth - GUTTER;
 
 test("a wide desktop panel is split", () => {
   assert.equal(splitFits(1600, 900), true);
+});
+
+test("the timeline docks whenever it, the list and the player all fit", () => {
+  const least = TIMELINE_WIDTH + LIST_MIN + GUTTER + PLAYER_MIN;
+  assert.equal(timelinePlacement(true, least, 700), "docked");
+  assert.equal(timelinePlacement(true, least - 1, 700), "floating");
+});
+
+test("it floats on a phone and on a portrait window, and is nowhere when closed", () => {
+  assert.equal(timelinePlacement(true, 390, 844), "floating");
+  assert.equal(timelinePlacement(true, 1200, 1600), "floating");
+  assert.equal(timelinePlacement(false, 1600, 900), null);
+});
+
+test("the docked timeline stays a narrow column", () => {
+  assert.equal(TIMELINE_WIDTH, 160);
+  assert.equal(dockWidth(null, 1400), 160);
+  assert.equal(dockWidth(500, 1400), TIMELINE_MAX);
+  assert.equal(dockWidth(302, 1400), 302);
+  assert.equal(dockWidth(320, 940), 940 - GUTTER - LIST_MIN - PLAYER_MIN);
+  assert.equal(sharedWidth(1400, 800, true, 272), 1400 - GUTTER - 272);
+  assert.equal(sharedWidth(1400, 800, false, 272), 1400 - GUTTER);
+});
+
+test("only a docked timeline takes width from the list and player", () => {
+  assert.equal(sharedWidth(1600, 900, true), 1600 - GUTTER - TIMELINE_WIDTH);
+  assert.equal(sharedWidth(1600, 900, false), 1600 - GUTTER);
+  assert.equal(sharedWidth(905, 700, true), 905 - GUTTER);
+  const total = sharedWidth(1100, 700, true);
+  assert.equal(total - clampPlayerWidth(5000, total), LIST_MIN);
 });
 
 test("a phone is not", () => {

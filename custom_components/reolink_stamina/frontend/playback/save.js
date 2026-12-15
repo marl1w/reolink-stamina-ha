@@ -138,6 +138,7 @@ export async function assembleClip({ api, event, stream, bounds, signal, onProgr
     entryId: event.entry_id,
     channel: event.channel,
     stream,
+    allRecordings: event.all_recordings,
     filename: file.name,
     startId: file.file_start_id || file.start_id,
     playbackId: file.playback_id,
