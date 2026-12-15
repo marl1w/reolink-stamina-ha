@@ -13,7 +13,6 @@ import logging
 from typing import Any
 
 from homeassistant.components import websocket_api
-from homeassistant.components.reolink.views import async_generate_playback_proxy_url
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
@@ -21,6 +20,7 @@ import voluptuous as vol
 
 from ..const import DOMAIN, SEARCH_WINDOW_DAYS
 from ..flv_proxy import async_flv_path
+from ..fragments import legacy_proxy_path
 from ..playback_route import PlaybackRouteError, Recording, async_playback_is_file
 from ..reolink_registry import (
     DeviceUnavailableError,
@@ -328,10 +328,15 @@ async def ws_stream_url(
         except Exception:
             _LOGGER.debug("Could not measure the playback route", exc_info=True)
             as_file = False
-        if as_file:
-            result["path"] = async_generate_playback_proxy_url(
-                play_entry_id, play_channel, filename, msg["stream"], "Download"
-            )
+        # Newer Home Assistant has no file proxy to hand the browser; the pass-through
+        # path is then returned and the panel's own ladder converts it if it must.
+        file_path = (
+            legacy_proxy_path(play_entry_id, play_channel, filename, msg["stream"], "Download")
+            if as_file
+            else None
+        )
+        if file_path is not None:
+            result["path"] = file_path
             result["mime"] = "video/mp4"
             result["file_seek"] = seek
             result["file"] = True

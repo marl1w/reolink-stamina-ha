@@ -418,3 +418,26 @@ async def test_the_credentials_a_recorder_uses_are_readable(hass, patch_host) ->
 async def test_an_unreadable_device_costs_the_literal_pass_only(hass) -> None:
     """A device that cannot be read must not take the conversion down with it."""
     assert async_playback_secrets(hass, "no-such-entry") == ()
+
+
+async def test_a_busy_recorder_is_not_pinned_to_the_download_route(
+    hass, patch_host, patch_session
+) -> None:
+    """Real-time routes that only time out are busy, not missing.
+
+    A recorder caps concurrent playback streams. The whole file may still be served for
+    the request that found it busy, but remembering that would send every later recording
+    on that recorder down the file route.
+    """
+    patch_session(playback=_HANGS, flv=_HANGS, download=200)
+
+    opened = await async_open_playback_stream(hass, RECORDING)
+
+    assert opened.route == ROUTE_DOWNLOAD
+    assert async_remembered_route(hass, "entry") is None
+
+    # Once it answers again, real-time playback is used and remembered.
+    patch_session(playback=200, flv=200)
+    opened = await async_open_playback_stream(hass, RECORDING)
+    assert opened.route == ROUTE_PLAYBACK
+    assert async_remembered_route(hass, "entry") == ROUTE_PLAYBACK
