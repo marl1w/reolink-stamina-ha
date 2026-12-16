@@ -334,3 +334,41 @@ assert.ok(Number.isFinite(timeline._center));
   resume._onEventsMessage({ type: "patch", bucket: { key: "k", entry_id: "nvr", channel: 0, date: "2026-11-01", loaded: true, updating: false, events: [a, b] } });
   assert.equal(resume.resumed.id, "b");
 }
+
+// Typed times can land between detections, even on a lane with no visible rows.
+{
+  const store = new StaminaStore({});
+  store._persist = () => {};
+  let subscriptions = 0;
+  store._scheduleResubscribe = () => subscriptions++;
+  const date = "2020-11-02";
+  store.startDate = store.endDate = date;
+  const time = Date.parse(date + "T00:02:15");
+  const lane = lanes[2];
+  const view = Object.assign(Object.create(Timeline.prototype), {
+    _lane: lane, _selected: row, _first: time - 5000, _last: time + 5000,
+    _gotoDate: { value: date }, _gotoTime: { value: "00:02:15" },
+    _toggleGoto() {}, _cancel() {}, _dismiss() {}, _pan() {},
+    dispatchEvent(event) {
+      assert.equal(event.type, "timeline-goto");
+      store.goTo(event.detail);
+    },
+  });
+  view._goTo();
+  assert.equal(subscriptions, 1);
+  assert.equal(store.allRecordings, true);
+  const file = { ...row, channel: 3, id: "garage", start: date + "T00:00:00", end: date + "T00:05:00" };
+  const bucket = { key: "g", entry_id: "nvr", channel: 3, date, loaded: true, updating: false, events: [file] };
+  store._onEventsMessage({ type: "snapshot", buckets: [
+    { ...bucket, key: "previous", date: "2020-11-01", events: [] },
+    { ...bucket, updating: true, events: [{ ...file, start: date + "T00:04:00" }] },
+  ] });
+  assert.equal(store.selectedEventId, null);
+  store._onEventsMessage({ type: "patch", bucket });
+  assert.equal(store.selectedEventId, file.id);
+  assert.deepEqual(store.resumed, { id: file.id, seek: 135, play: true });
+  store.selectEvent(null);
+  store.goTo({ ...lane, time: Date.parse(file.end), exact: true });
+  assert.equal(store.selectedEventId, null);
+  assert.equal(store.resumed, null);
+}

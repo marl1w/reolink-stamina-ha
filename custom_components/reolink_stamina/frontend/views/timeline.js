@@ -725,8 +725,8 @@ class RecordingTimeline extends HTMLElement {
   }
 
   /**
-   * Move the needle to the typed moment on the lane in use, as a drag there would. A day
-   * outside what is loaded is handed to the panel, which loads it and comes back here.
+   * Use the visible recording when possible. A gap between detections may still
+   * have continuous footage, so let the store look up the underlying recording.
    */
   _goTo() {
     const [year, month, day] = this._gotoDate.value.split("-").map(Number);
@@ -739,18 +739,22 @@ class RecordingTimeline extends HTMLElement {
     }
     this._toggleGoto(false);
     const lane = this._lane || this._current;
-    const camera = lane?.rows[0]?.row || this._selected;
-    if (Number.isFinite(this._first) && time >= this._first && time < this._last) {
+    const camera = lane ?? this._selected;
+    if (!camera) return;
+    if (lane && time >= this._first && time < this._last) {
       this._cancel();
       this._dismiss();
       this._lane = lane;
       this._browsing = true;
       this._pan(time);
-      this._commit();
-      return;
+      const hit = recordingAt(lane.rows, time);
+      if (hit) {
+        this._select(hit.row, Math.floor((time - hit.start) / 1000));
+        return;
+      }
     }
     this.dispatchEvent(new CustomEvent("timeline-goto", {
-      detail: { entry_id: camera?.entry_id, channel: camera?.channel, time },
+      detail: { entry_id: camera.entry_id, channel: camera.channel, time, exact: true },
     }));
   }
 

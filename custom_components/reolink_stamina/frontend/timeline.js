@@ -35,7 +35,7 @@ export function cameraLanes(store) {
       if (!store.isCameraSelected(entry, camera.channel)) continue;
       const key = store.cameraKey(entry, camera.channel);
       const rows = cameraTrack(groups.get(key) || [], { entry_id: entry, channel: camera.channel });
-      lanes.push({ key, name: camera.name, rows, blocks: coverage(rows, store.allRecordings), hits: detectionHits(rows) });
+      lanes.push({ key, entry_id: entry, channel: camera.channel, name: camera.name, rows, blocks: coverage(rows, store.allRecordings), hits: detectionHits(rows) });
     }
   }
   return lanes;

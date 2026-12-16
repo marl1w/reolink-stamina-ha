@@ -634,13 +634,18 @@ export class StaminaStore extends EventTarget {
       this._resume = null;
       return;
     }
+    const date = isoDate(new Date(want.time));
     const day = [...this.buckets.values()].find((bucket) =>
       bucket.entry_id === want.entry_id && bucket.channel === want.channel &&
-      Date.parse(bucket.date + "T00:00:00") <= want.time && want.time < Date.parse(bucket.date + "T00:00:00") + 86_400_000 + 3_600_000);
+      bucket.date === date);
     if (!day?.loaded) return;
     const rows = this.events.filter((row) => row.playable && row.entry_id === want.entry_id && row.channel === want.channel);
     let row = rows.find((item) => Date.parse(item.start) <= want.time && want.time < Date.parse(item.end));
     const exact = Boolean(row);
+    if (!row && want.exact) {
+      if (!day.updating) this._resume = null;
+      return;
+    }
     row ??= rows.reduce((best, item) => {
       const gap = Math.abs(Date.parse(item.start) - want.time);
       return !best || gap < best.gap ? { item, gap } : best;
@@ -655,14 +660,21 @@ export class StaminaStore extends EventTarget {
 
   /**
    * Show a camera at a moment, loading its day first if the range does not hold it. The
-   * recording there plays from that second; in a gap, the nearest recording is shown.
+   * recording there plays from that second; only non-exact requests may fall back to a nearby clip.
    */
-  goTo({ entry_id, channel, time }) {
-    this._resume = { entry_id, channel, time, playing: true, until: Date.now() + 60_000 };
+  goTo({ entry_id, channel, time, exact = false }) {
+    // A typed time outside the visible detections needs the full NVR timeline.
+    const switchMode = exact && !this.allRecordings;
+    if (switchMode) this.allRecordings = true;
+    this._resume = { entry_id, channel, time, exact, playing: true, until: Date.now() + 60_000 };
     this.resumed = null;
     const day = isoDate(new Date(time));
     if (day < this.startDate || day > this.endDate) {
       this.setSingleDay(day);
+      return;
+    }
+    if (switchMode) {
+      this._afterRangeChange();
       return;
     }
     this._eventsCache = null;
@@ -876,6 +888,7 @@ export class StaminaStore extends EventTarget {
   }
 
   selectEvent(id) {
+    this._resume = null;
     this.selectedEventId = id;
     this._emit({ events: false });
   }
