@@ -259,8 +259,12 @@ export class StaminaStore extends EventTarget {
   }
 
   setSingleDay(isoValue) {
-    this.startDate = isoValue;
-    this.endDate = isoValue;
+    this.setSearchRange(isoValue, isoValue);
+  }
+
+  setSearchRange(start, end) {
+    this.startDate = start;
+    this.endDate = end;
     this.rangePreset = null;
     this._afterRangeChange();
   }

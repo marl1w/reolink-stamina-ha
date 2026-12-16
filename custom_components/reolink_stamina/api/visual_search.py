@@ -23,7 +23,7 @@ from ..search_settings import (
     search_defaults,
     search_options,
 )
-from ..time_of_day import filter_windows, parse_time_of_day
+from ..time_of_day import filter_windows, parse_time_of_day, search_context
 from ..visual_search import (
     CONF_SEARCH,
     CONF_TOKEN,
@@ -58,12 +58,14 @@ async def ws_visual_search(
             msg["id"], websocket_api.const.ERR_UNAUTHORIZED, "Visual search unavailable"
         )
         return
-    cameras = set(_camera_names(hass))
+    names = _camera_names(hass)
+    cameras = set(names)
     windows = recording_windows(data.cache, data.options.browse_stream, msg["events"], cameras)
     # "cat in the morning" searches for "cat" in frames taken in the local morning.
-    query, ranges = parse_time_of_day(msg["query"])
     zone = await dt_util.async_get_time_zone(hass.config.time_zone)
     zone = zone or dt_util.get_default_time_zone()
+    query, windows = search_context(msg["query"], windows, names, dt_util.now(zone))
+    query, ranges = parse_time_of_day(query)
     windows = filter_windows(windows, ranges, zone)
     if not windows:
         connection.send_result(

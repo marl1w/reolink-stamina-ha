@@ -81,6 +81,28 @@ class SearchTest(TestCase):
             "/search", json={"query": query, "windows": windows, "verify": verify}
         ).json()
 
+    def test_arrivals(self):
+        """A fresh parcel outranks a lingering one across adjacent recording windows."""
+        t = self.at
+        self._add(t, "blue", kinds=["person"])
+        self._add(t + 4, "red", kinds=["package"])
+        self._add(t + 8, "red", kinds=["package"])
+        self._add(t + 9, "blue", camera="other", kinds=["doorbell"])
+        windows = [_window(t + 8, t + 8), _window(t, t + 4), _window(t, t + 9, "other")]
+        hits = self._search(windows, query="packages delivered")["matches"]
+        self.assertEqual(hits[0]["at"], t + 4)
+        self.assertFalse(hits[-1]["label"])
+        self.assertIn("package", self.model.text.call_args.args[0])
+        self.assertEqual(self._search(windows, query="package")["matches"][0]["at"], t + 8)
+
+    def test_car_arrival(self):
+        """A car with someone already beside it is weaker evidence of arrival."""
+        t = self.at
+        self._add(t, "red", kinds=["vehicle", "person"])
+        self._add(t + 5, "red", camera="other", kinds=["vehicle"])
+        hits = self._search([_window(t, t), _window(t, t + 5, "other")], query="car arrive")
+        self.assertEqual(hits["matches"][0]["at"], t + 5)
+
     def test_status(self):
         """Only the paired client can check whether Cloudflare is configured."""
         self.vision.cloud_configured = True

@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .clip import Clip
-from .labels import KIND, query_kinds
+from .labels import KIND, arrival_query, query_kinds
 from .vision import Vision
 
 Camera = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
@@ -192,6 +192,25 @@ class _Scale:
         return (score - self.median) / self.spread
 
 
+def _arrival_bonus(kind: str, at: int, score: float, kinds: set[str], prior: tuple | None) -> float:
+    """Rank a new detection above a lingering object, without changing confidence."""
+    # A person already beside a vehicle often means loading or leaving. For a
+    # package, a person in the same or preceding frame supports a drop-off.
+    nearby = prior is not None and 0 < at - prior[0] <= 120
+    person = "person" in kinds or (nearby and "person" in prior[2])
+    bonus = 0.0
+    if person:
+        bonus = 0.5 if kind == "package" else -1.0
+    if nearby:
+        _, before, previous = prior
+        if kind in previous:
+            bonus -= 1.0
+        elif kind not in kinds:
+            # Without labels, a rise in similarity is the only appearance signal.
+            bonus += max(-0.5, min(0.5, score - before))
+    return bonus
+
+
 class _Index:
     def __init__(self, path: Path, retention: int, model: Clip, vision: Vision):
         self.path = path
@@ -287,10 +306,11 @@ class _Index:
                 "judged": False,
                 "confident": 0,
             }
+        prompt, arrival = arrival_query(request.query)
         with self.encoding:
-            text = self.model.text(request.query)
+            text = self.model.text(prompt)
             query = text - self.model.neutral()
-        wanted = query_kinds(request.query)
+        wanted = {arrival} if arrival else query_kinds(request.query)
 
         def scores(vectors: np.ndarray) -> tuple[float, float | None]:
             values = vectors @ query
@@ -320,12 +340,17 @@ class _Index:
             whole_scale, crop_scale = _Scale(whole), _Scale(crops)
             judged = whole_scale.ready
             comparisons = 0
-            for window in request.windows:
+            # Compare only frames the caller can search, in camera and time order.
+            previous = {}
+            windows = request.windows
+            if arrival:
+                windows = sorted(windows, key=lambda w: (w.camera, w.start))
+            for window in windows:
                 if window.end < cutoff:
                     continue
                 rows = db.execute(
                     "SELECT at, vector, layout, kinds FROM frames "
-                    "WHERE camera=? AND at BETWEEN ? AND ?",
+                    "WHERE camera=? AND at BETWEEN ? AND ? ORDER BY at",
                     (window.camera, max(window.start, cutoff), window.end),
                 )
                 best = None
@@ -340,7 +365,16 @@ class _Index:
                     kinds = set(filter(None, stored.split(",")))
                     kinds.update(k for first, last, k in window.detections if first <= at <= last)
                     labelled = bool(wanted & kinds)
-                    candidate = (labelled, z, at, sorted(kinds))
+                    rank = z
+                    if arrival:
+                        prior = previous.get(window.camera)
+                        # A strong still of a parked car says little about arrival.
+                        # For confirmed objects, give the sequence equal weight.
+                        rank = z * (0.5 if labelled else 1.0)
+                        rank += _arrival_bonus(arrival, at, z, kinds, prior)
+                        if prior is None or at > prior[0]:
+                            previous[window.camera] = (at, z, kinds)
+                    candidate = (labelled, rank, z, at, sorted(kinds))
                     if best is None or candidate[:2] > best[:2]:
                         best = candidate
                 if best:
@@ -358,7 +392,7 @@ class _Index:
                     "provider": "clip",
                     "_camera": window.camera,
                 }
-                for labelled, z, at, kinds, window in ranked
+                for labelled, _, z, at, kinds, window in ranked
             ]
             frames = []
             if request.verify:

@@ -71,4 +71,35 @@ player.setEvent(row("gate"), 0);
 finishHistory({ detections: [{ kind: "person", offset: 30 }] });
 await history;
 assert.deepEqual(seeks, [72, 0]);
+
+
+const { searchDates, loadSearchDates } = await import("../../custom_components/reolink_stamina/frontend/visual-search.js");
+const dates = (query) => searchDates(query, "America/Phoenix", new Date("2026-01-02T01:00Z"));
+assert.deepEqual(dates("car last night?"), ["2025-12-31", "2026-01-01"]);
+assert.deepEqual(dates("packages yesterday"), ["2025-12-31", "2025-12-31"]);
+assert.deepEqual(dates("this morning"), ["2026-01-01", "2026-01-01"]);
+assert.equal(dates("cat at night"), null);
+store._scheduleResubscribe = () => {};
+store.toggleFilter("person");
+const controller = new AbortController();
+const loaded = loadSearchDates(store, dates("last night"), controller.signal);
+assert.equal(store.buckets.size, 0);
+store._onEventsMessage({ type: "snapshot", buckets: [{ key: "day", loaded: false, updating: false, events: [] }] });
+let completed = false;
+loaded.then(() => { completed = true; });
+await Promise.resolve();
+assert.equal(completed, false);
+store._onEventsMessage({ type: "patch", bucket: { key: "day", loaded: true, updating: false, events: [row("new")] } });
+await loaded;
+assert.deepEqual([...searchScope(store).keys()], ["new"]);
+const aborted = loadSearchDates(store, dates("today"), controller.signal);
+controller.abort();
+await assert.rejects(aborted);
+const night = ["2025-12-31", "2026-01-01"];
+const busy = {
+  api: { hass: { config: { time_zone: "America/Phoenix" } } },
+  isCameraSelected: () => true,
+  events: [...many, row("overnight", { start: "2026-01-01T02:00Z", end: "2026-01-01T03:00Z" })],
+};
+assert.deepEqual([...searchScope(busy, night).keys()], ["overnight"]);
 console.log("  ok visual search");

@@ -37,3 +37,33 @@ def query_kinds(query: str) -> frozenset[str]:
     """Return the detection kinds a query asks for, or nothing for a purely visual search."""
     words = re.findall(r"\b[a-z]+\b", _TOY.sub(" ", query.lower()))
     return frozenset(kind for word in words if word in _LOOKUP for kind in _KINDS[_LOOKUP[word]])
+
+
+_ARRIVAL = re.compile(
+    r"\b(?:arriv(?:e[ds]?|ing|als?)|pull(?:ed|s|ing)? (?:in|up)|"
+    r"deliver(?:y|ies|ed|ing)?|drop(?:ped|ping)?[ -]?off|brought|left at)\b",
+    re.I,
+)
+
+
+def arrival_query(query: str) -> tuple[str, str | None]:
+    """Use a visual description for arrival questions, keeping object qualifiers."""
+    kinds = query_kinds(query)
+    if not _ARRIVAL.search(query):
+        return query, None
+    if re.fullmatch(r"(?:amazon|ups|fedex|usps) deliver(?:ed)?", query, re.I):
+        return f"{query.split()[0]} courier delivering a package", "package"
+    if "vehicle" in kinds:
+        if re.fullmatch(r"(?:the )?cars? (?:arriv\w*|pull\w* (?:in|up))(?: home)?", query, re.I):
+            return "car arriving home", "vehicle"
+        return query, "vehicle"
+    if "package" in kinds:
+        if re.fullmatch(
+            r"(?:(?:my|the|our|a) )?(?:packages?|parcels?|deliveries|delivery|boxes|box)"
+            r"(?: (?:get |got |was |were )?(?:arriv\w*|delivered|dropped off))?",
+            query,
+            re.I,
+        ):
+            return "a delivery person leaving a cardboard package at the door", "package"
+        return query, "package"
+    return query, None

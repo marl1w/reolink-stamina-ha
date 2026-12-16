@@ -137,3 +137,24 @@ async def test_search_sends_clipped_windows(hass, hass_ws_client, setup_search):
     result = await client.receive_json()
     assert result["result"] == {"matches": [], "indexed": 0, "provider": "clip", "eligible": 0}
     data.search.post.assert_not_awaited()
+
+
+def test_relative_search():
+    from custom_components.reolink_stamina.time_of_day import search_context
+
+    cameras = {"g": "Garage", "i": "InGarage", "d": "Doorbell"}
+    windows = [{"camera": k, "start": _at(4, 0), "end": _at(6, 0)} for k in cameras]
+    now = datetime(2026, 1, 5, 11, tzinfo=ZONE)
+    query, hits = search_context(
+        "When did the car arrive on our driveway last night?", windows, cameras, now
+    )
+    assert query == "car arrive"
+    assert hits == [{"camera": "g", "start": _at(4, 17), "end": _at(5, 5) - 1}]
+    query, hits = search_context(
+        "When were packages delivered at my front door yesterday?", windows, cameras, now
+    )
+    assert query == "packages delivered"
+    assert hits == [{"camera": "d", "start": _at(4, 0), "end": _at(5, 0) - 1}]
+    assert search_context("car on driveway", windows[1:], cameras, now)[1] == []
+    assert parse_time_of_day("car around 8 am") == ("car", [(465, 496)])
+    assert parse_time_of_day("around 3 people") == ("around 3 people", [])

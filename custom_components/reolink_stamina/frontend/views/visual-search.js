@@ -1,7 +1,7 @@
 import { adoptStyles, el, icon } from "../dom.js";
 import { formatTime } from "../format.js";
 import { SHARED } from "../theme.js";
-import { matchLabel, rankedMatches, sameScope, searchScope, splitMatches, SEARCH_LIMIT } from "../visual-search.js";
+import { loadSearchDates, searchDates, matchLabel, rankedMatches, sameScope, searchScope, splitMatches, SEARCH_LIMIT } from "../visual-search.js";
 
 const STYLES = /* css */ `
 :host { display: contents; }
@@ -127,11 +127,16 @@ class VisualSearch extends HTMLElement {
     }
   }
 
+  _dates() {
+    return searchDates(this._query.value, this._store.api.hass?.config?.time_zone);
+  }
+
   _reset() {
+    this._pending?.abort();
     this._pending = null;
     this._results.replaceChildren();
     const count = this._rows.size;
-    this._submit.disabled = !count || !this._query.value.trim();
+    this._submit.disabled = (!count && !this._dates()) || !this._query.value.trim();
     this._status.textContent = !count ? "No playable events. Try different filters."
       : count === SEARCH_LIMIT ? "Searching the newest 2,000 events. Narrow the filters to find older footage."
       : `Search ${count} playable event${count === 1 ? "" : "s"} with the current filters.`;
@@ -141,16 +146,27 @@ class VisualSearch extends HTMLElement {
     this.refresh();
     if (this._submit.disabled) return;
     this._reset();
-    const pending = Symbol();
+    const pending = new AbortController();
     this._pending = pending;
     this._stale = false;
-    const sent = this._rows;
     const verify = this._verify.checked;
     // Consent covers one submission, even when the dialog stays open.
     this._verify.checked = false;
     this._submit.disabled = true;
     this._status.textContent = verify ? "Searching and checking the top matches..." : "Searching locally...";
     try {
+      const dates = this._dates();
+      if (dates) {
+        await loadSearchDates(this._store, dates, pending.signal);
+        if (pending.signal.aborted) return;
+        this.refresh();
+        this._stale = false;
+      }
+      const sent = dates && this._rows.size === SEARCH_LIMIT ? searchScope(this._store, dates) : this._rows;
+      if (!sent.size) {
+        this._status.textContent = "No playable events. Try different filters.";
+        return;
+      }
       const response = await this._store.api.visualSearch(
         this._query.value.trim(), [...sent.keys()], verify, this._cloud
       );

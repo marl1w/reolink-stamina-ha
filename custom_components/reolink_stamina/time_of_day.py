@@ -47,6 +47,7 @@ _NAMES = "|".join(
 _NAMED = re.compile(rf"\b{_LEAD}(?P<name>{_NAMES})s?\b")
 _HOUR = r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?"
 _BETWEEN = re.compile(rf"\b(?:between|from)\s+{_HOUR}\s+(?:and|to|-)\s+{_HOUR}\b")
+_AROUND = re.compile(rf"\b(?:around|about|approximately)\s+{_HOUR}\b")
 _BOUND = re.compile(rf"\b(?P<side>after|before|since|until)\s+{_HOUR}\b")
 _JOINER = re.compile(r"(?:\s+(?:or|and))+$|^(?:(?:or|and)\s+)+|^(?:or|and)$")
 
@@ -79,6 +80,12 @@ def parse_time_of_day(query: str) -> tuple[str, list[tuple[int, int]]]:
             continue
         if first is not None and last is not None and first != last:
             ranges.append((first, last))
+            spans.append(match.span())
+    for match in _AROUND.finditer(text):
+        hour, minute, meridiem = match.groups()
+        center = _minutes(hour, minute, meridiem, None)
+        if center is not None and (minute or meridiem):
+            ranges.append(((center - 15) % 1440, (center + 16) % 1440))
             spans.append(match.span())
     for match in _BOUND.finditer(text):
         if any(a <= match.start() < b for a, b in spans):
@@ -178,3 +185,70 @@ def filter_windows(
     if not ranges:
         return windows
     return [clipped for window in windows if (clipped := clip_window(window, ranges, zone))]
+
+
+_RELATIVE = re.compile(
+    r"\b(day before yesterday|yesterday night|last night|last evening|"
+    r"yesterday|today|tonight|this morning|this afternoon|this evening)\b",
+    re.I,
+)
+_LOCATION = re.compile(
+    r"\b(?:(?:on|in|at|by|from)\s+)?(?:(?:our|my|the)\s+)?"
+    r"(driveway|garage|front door|front porch|porch|doorbell)\b",
+    re.I,
+)
+_LOCATIONS = {
+    "driveway": ("driveway", "garage"),
+    "garage": ("garage",),
+    "front door": ("front door", "doorbell", "porch"),
+    "front porch": ("front porch", "porch", "front door", "doorbell"),
+    "porch": ("porch", "front door", "doorbell"),
+    "doorbell": ("doorbell", "front door"),
+}
+
+
+def search_context(
+    query: str, windows: list[dict[str, Any]], cameras: dict[str, str], now: dt.datetime
+) -> tuple[str, list[dict[str, Any]]]:
+    """Narrow authorized recordings to the requested local date and named view."""
+    if match := _RELATIVE.search(query):
+        phrase = match[0].lower()
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day = dt.timedelta(days=1)
+        start = today
+        replacement = ""
+        if phrase in ("last night", "yesterday night"):
+            start, end = today - day + dt.timedelta(hours=17), today + dt.timedelta(hours=5)
+        else:
+            if phrase == "day before yesterday":
+                start -= 2 * day
+            elif phrase in ("yesterday", "last evening"):
+                start -= day
+            end = start + day
+            if phrase.startswith(("this ", "last ")):
+                replacement = phrase.split()[1]
+            elif phrase == "tonight":
+                start += dt.timedelta(hours=17)
+        lo, hi = int(start.timestamp()), int(end.timestamp()) - 1
+        windows = [
+            dict(w, start=max(lo, w["start"]), end=min(hi, w["end"]))
+            for w in windows
+            if w["start"] <= hi and w["end"] >= lo
+        ]
+        query = query[: match.start()] + replacement + query[match.end() :]
+    if (match := _LOCATION.search(query)) and match[0].strip() != query.strip():
+        location = match[1].lower()
+        # Prefer a literal camera name. Never substitute an indoor InGarage view.
+        for alias in _LOCATIONS[location]:
+            keys = {k for k, name in cameras.items() if re.search(rf"\b{alias}\b", name, re.I)}
+            if keys:
+                windows = [w for w in windows if w["camera"] in keys]
+                query = query[: match.start()] + query[match.end() :]
+                break
+    query = re.sub(
+        r"^\s*(?:when|what time)\s+(?:did|was|were|has|have)\s+(?:(?:my|our|the)\s+)?",
+        "",
+        query,
+        flags=re.I,
+    )
+    return " ".join(query.strip(" ?.").split()), windows
