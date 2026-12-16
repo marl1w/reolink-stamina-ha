@@ -113,6 +113,20 @@ else
   printf '  skipped (node not installed)\n'
 fi
 
+step "Recording timeline"
+if command -v node >/dev/null 2>&1; then
+  if node tests/frontend/test_timeline.mjs; then ok "timeline"; else bad "timeline"; fi
+else
+  printf '  skipped (node not installed)\n'
+fi
+
+step "Camera selection"
+if command -v node >/dev/null 2>&1; then
+  if node tests/frontend/test_cameras.mjs; then ok "cameras"; else bad "cameras"; fi
+else
+  printf '  skipped (node not installed)\n'
+fi
+
 step "Folding toolbar"
 # A decision made from a stream of scroll positions, with the clock injected so a flick and
 # a drift can be told apart without a thumb or a browser.

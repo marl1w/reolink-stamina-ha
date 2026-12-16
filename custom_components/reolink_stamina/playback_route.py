@@ -346,6 +346,12 @@ async def async_open_playback_stream(
     session = async_nvr_session(hass)
     problems: list[str] = []
     prefer = ROUTE_DOWNLOAD if api.is_hub else None
+    # Real-time routes that only timed out may just be busy: a recorder caps how many
+    # playback streams it serves at once. Falling to the whole-file route then is fine for
+    # this one request, but remembering it would pin every later one to it. A definite
+    # refusal (an RLN36's 404) is what makes the whole file this recorder's route.
+    busy = False
+    refused = False
 
     for route in _async_route_order(hass, recording.entry_id, prefer=prefer):
         if route not in routes:
@@ -367,17 +373,21 @@ async def async_open_playback_stream(
                 upstream = await session.get(url, timeout=STREAM_TIMEOUT)
         except TimeoutError:
             problems.append(f"{route}: no answer within {PROBE_SECONDS}s")
+            busy = busy or route != ROUTE_DOWNLOAD
             continue
         except Exception as err:
             problems.append(f"{route}: {scrub_credentials(str(err), secrets=secrets)}")
+            refused = refused or route != ROUTE_DOWNLOAD
             continue
 
         if upstream.status == 200:
-            async_remember_route(hass, recording.entry_id, route)
+            if not (route == ROUTE_DOWNLOAD and busy and not refused and not api.is_hub):
+                async_remember_route(hass, recording.entry_id, route)
             return OpenedStream(upstream, route, url)
 
         upstream.release()
         problems.append(f"{route}: HTTP {upstream.status}")
+        refused = refused or route != ROUTE_DOWNLOAD
 
     raise PlaybackRouteError(
         "The recorder would not serve this recording on any playback endpoint "

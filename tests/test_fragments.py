@@ -74,3 +74,16 @@ def test_an_absurd_window_is_refused() -> None:
     # Exactly at the ceiling is allowed.
     at_limit = start + dt.timedelta(seconds=MAX_FRAGMENT_SECONDS)
     assert async_fragment_path("entry", 0, "sub", start, at_limit)
+
+
+def test_the_file_proxy_is_none_where_home_assistant_replaced_it(monkeypatch) -> None:
+    """Home Assistant 2026.12 kept the helper's name and made it take a playback token."""
+    from homeassistant.components.reolink import views
+
+    from custom_components.reolink_stamina.fragments import legacy_proxy_path
+
+    def token_based(config_entry_id: str, token: str) -> str:
+        return f"/api/reolink/hls/{config_entry_id}/{token}/playlist.m3u8"
+
+    monkeypatch.setattr(views, "async_generate_playback_proxy_url", token_based)
+    assert legacy_proxy_path("entry", 0, "file.mp4", "sub", "Download") is None

@@ -135,7 +135,9 @@ async def test_events_patch_follows_the_search(
             }
         )
         assert (await client.receive_json())["success"]
-        assert (await client.receive_json())["event"]["type"] == "snapshot"
+        snapshot = (await client.receive_json())["event"]
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["buckets"][0]["updating"] is True
 
         patch_message = await client.receive_json()
 
@@ -150,6 +152,46 @@ async def test_events_patch_follows_the_search(
     assert event["triggers"] == ["person"]
     assert event["camera"] == "Camera 0"
     assert event["playable"] is True
+
+
+async def test_all_recordings_keeps_untagged_segments(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, setup_stamina
+) -> None:
+    """An opt-in search reads the inclusive cache without changing normal subscriptions."""
+    start = dt.datetime.combine(TODAY, dt.time(10))
+    files = [
+        {
+            "start": start.isoformat(),
+            "end": (start + dt.timedelta(minutes=5)).isoformat(),
+            "start_id": start.strftime("%Y%m%d%H%M%S"),
+            "name": "scheduled.mp4",
+            "size": 2048,
+            "end_id": (start + dt.timedelta(minutes=5)).strftime("%Y%m%d%H%M%S"),
+            "triggers": [],
+            "duration": 300,
+        }
+    ]
+    client = await hass_ws_client(hass)
+    request = {
+        "type": f"{DOMAIN}/events",
+        "targets": [{"entry_id": setup_stamina.reolink.entry_id, "channel": 0}],
+        "start_date": TODAY.isoformat(),
+        "end_date": TODAY.isoformat(),
+    }
+    with patch(
+        "custom_components.reolink_stamina.cache.async_search_day", return_value=(files, 0)
+    ) as search:
+        await client.send_json_auto_id({**request, "all_recordings": True})
+        assert (await client.receive_json())["success"]
+        await client.receive_json()
+        row = (await client.receive_json())["event"]["bucket"]["events"][0]
+        assert search.call_args.args[6] is True
+        assert row["all_recordings"] and not row["triggers"]
+        await client.send_json_auto_id(request)
+        assert (await client.receive_json())["success"]
+        assert not (await client.receive_json())["event"]["buckets"][0]["loaded"]
+        await hass.async_block_till_done()
+        assert search.call_args.args[6] is False
 
 
 async def test_detections_reports_both_the_playhead_and_the_clip_bounds(

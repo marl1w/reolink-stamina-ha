@@ -282,7 +282,9 @@ def serialize_file(
             file_start = playback_time.astimezone(start.tzinfo)
         else:
             file_start = playback_time.replace(tzinfo=start.tzinfo)
-    offset = max(0.0, (start - file_start).total_seconds())
+    # Subtracting datetimes with the same tzinfo counts wall hours, even on a 23/25-hour day.
+    instant = dt_util.as_utc(start)
+    offset = max(0.0, (instant - dt_util.as_utc(file_start)).total_seconds())
 
     return {
         "start": start.isoformat(),
@@ -321,7 +323,7 @@ def serialize_file(
         # good on a recorder-less install.
         "kinds": [],
         "counts": {},
-        "duration": max(0.0, (end - start).total_seconds()),
+        "duration": max(0.0, (dt_util.as_utc(end) - instant).total_seconds()),
     }
 
 
@@ -340,8 +342,6 @@ async def _async_classify(
     hass: HomeAssistant,
     entry_id: str,
     channel: int,
-    start: dt.datetime,
-    end: dt.datetime,
     files: list[dict[str, Any]],
 ) -> None:
     """Stamp each recording with what the detection sensors saw inside it.
@@ -360,9 +360,17 @@ async def _async_classify(
     """
     from .detections import async_detections_in_window
 
+    # HA's midnight can fall in the middle of a recorder's day, and a file can straddle it.
+    windows = []
+    for data in files:
+        start, end = _as_utc(data["start"]), _as_utc(data["end"])
+        if start is not None and end is not None and start < end:
+            windows.append((start, end, data))
+    if not windows:
+        return
     try:
         detections = await async_detections_in_window(
-            hass, entry_id, channel, dt_util.as_utc(start), dt_util.as_utc(end)
+            hass, entry_id, channel, min(w[0] for w in windows), max(w[1] for w in windows)
         )
     except Exception:
         _LOGGER.debug("Could not classify %s channel %s from sensors", entry_id, channel)
@@ -371,18 +379,19 @@ async def _async_classify(
         return
 
     moments = [(_as_utc(item["at"]), item["kind"]) for item in detections]
-    for data in files:
-        window_start = _as_utc(data["start"])
-        window_end = _as_utc(data["end"])
-        if window_start is None or window_end is None:
-            continue
+    for window_start, window_end, data in windows:
         counts: dict[str, int] = {}
+        # When each one fired, in whole seconds into the recording. Read here anyway for the
+        # counts, so keeping them costs no query; the timeline places its icons by them.
+        offsets: dict[str, list[int]] = {}
         for at, kind in moments:
             if at is not None and window_start <= at < window_end:
                 counts[kind] = counts.get(kind, 0) + 1
+                offsets.setdefault(kind, []).append(int((at - window_start).total_seconds()))
         if counts:
             data["kinds"] = sorted(counts)
             data["counts"] = counts
+            data["moments"] = {kind: sorted(seconds) for kind, seconds in sorted(offsets.items())}
 
 
 async def async_search_day(
@@ -497,7 +506,7 @@ async def async_search_day(
     # the recorder. It is stamped onto the rows here so it reaches the cache: the panel
     # then reads it straight out of storage instead of asking again per row.
     if classify:
-        await _async_classify(hass, entry_id, channel, start, end, serialised)
+        await _async_classify(hass, entry_id, channel, serialised)
 
     # Whether an unlabelled recording is filler or the event itself depends entirely on
     # how the camera records, and the recorder does not say which. Dropping unlabelled
@@ -529,7 +538,7 @@ async def async_search_day(
         data["segments"] = segments.get(data.get("name") or "", 1)
         files.append(data)
 
-    files.sort(key=lambda item: item["start"])
+    files.sort(key=lambda item: dt.datetime.fromisoformat(item["start"]))
     if unlabelled:
         _LOGGER.debug(
             "Discarded %s unlabelled continuous recordings for %s channel %s on %s",
@@ -656,7 +665,13 @@ def build_events(
         name = item.get("name") or ""
         segments_per_file[name] = segments_per_file.get(name, 0) + 1
 
+    first_start: dict[str, str] = {}
     for file in primary_files:
+        # The recorder's wall-clock id repeats when clocks go back. Keep the usual id
+        # for the first occurrence so a later patch cannot move an existing selection.
+        event_id = f"{entry_id}:{channel}:{file['start_id']}"
+        if first_start.setdefault(event_id, file["start"]) != file["start"]:
+            event_id += f":{file['start']}"
         duration = float(file.get("duration") or 0.0)
         streams: dict[str, dict[str, Any]] = {
             primary_stream: {
@@ -712,7 +727,7 @@ def build_events(
 
         events.append(
             {
-                "id": f"{entry_id}:{channel}:{file['start_id']}",
+                "id": event_id,
                 "entry_id": entry_id,
                 # Which device the recordings actually came from, where that is not this
                 # camera. The row says so, because footage arriving from somewhere other
@@ -734,6 +749,10 @@ def build_events(
                 # Per kind, how many times it fired. The recorder says a segment carried a
                 # person, never that it carried three.
                 "counts": file.get("counts") or {},
+                # Per kind, the seconds into the row each detection began. Empty where the
+                # times are not known: a cache written before they were kept, or kinds the
+                # recorder flagged that no sensor reported.
+                "moments": file.get("moments") or {},
                 "size": file.get("size") or 0,
                 # False when `size` describes the parent recording, not this row.
                 "size_is_exact": whole_file,

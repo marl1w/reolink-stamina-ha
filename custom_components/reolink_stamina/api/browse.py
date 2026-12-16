@@ -45,6 +45,7 @@ _LOGGER = logging.getLogger(__name__)
         vol.Required("targets"): vol.All(cv.ensure_list, [TARGET_SCHEMA]),
         vol.Required("start_date"): cv.string,
         vol.Required("end_date"): cv.string,
+        vol.Optional("all_recordings", default=False): cv.boolean,
         vol.Optional("force", default=False): cv.boolean,
     }
 )
@@ -77,6 +78,7 @@ def ws_events(
         device.entry_id: device for device in async_discover_devices(hass, include_all_devices=True)
     }
 
+    unlabelled_wanted = options.include_unlabelled or msg["all_recordings"]
     primary = options.browse_stream
     secondary = _secondary_stream(primary)
 
@@ -110,7 +112,6 @@ def ws_events(
         device = devices.get(entry_id)
         camera = _camera_of(entry_id, channel)
 
-        unlabelled_wanted = options.include_unlabelled
         primary_record = cache.peek_day(entry_id, channel, primary, date, unlabelled_wanted)
         secondary_record = cache.peek_day(entry_id, channel, secondary, date, unlabelled_wanted)
 
@@ -147,6 +148,10 @@ def ws_events(
             ],
             continuous=continuous,
         )
+
+        if msg["all_recordings"]:
+            for event in events:
+                event["all_recordings"] = True
 
         age: float | None = None
         if primary_record is not None and primary_record.fetched_at:
@@ -215,7 +220,6 @@ def ws_events(
 
     connection.subscriptions[msg["id"]] = cache.async_add_listener(_on_cache_update)
     connection.send_result(msg["id"])
-    connection.send_message(websocket_api.event_message(msg["id"], snapshot))
 
     # 2. Refresh in the background, newest day first, since that is what the user is most
     #    likely looking at.
@@ -225,16 +229,19 @@ def ws_events(
     #    row could show which qualities exist; it is now resolved on demand, when a
     #    different quality is actually played.
     force = msg["force"]
-    for entry_id, channel, date in buckets:
-        cache.async_ensure_day(
+    for item, (entry_id, channel, date) in zip(composed, buckets, strict=True):
+        task = cache.async_ensure_day(
             entry_id,
             channel,
             primary,
             date,
             options.split_minutes,
-            include_unlabelled=options.include_unlabelled,
+            include_unlabelled=unlabelled_wanted,
             force=force,
         )
+        # An exact-time lookup must wait for the patch on a stale cache miss.
+        item["updating"] = task is not None
+    connection.send_message(websocket_api.event_message(msg["id"], snapshot))
 
 
 # ----------------------------------------------------------------------- calendar

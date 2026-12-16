@@ -4,6 +4,12 @@
  * Rows are reconciled by event id rather than rebuilt, so the background patches that
  * arrive as a device answers never move the scroll position, drop keyboard focus, or
  * re-run the row animation on rows that were already there.
+ *
+ * Only the rows near the viewport exist. A week of continuous footage from ten cameras is
+ * twenty thousand rows, and building, styling and laying out all of them made every
+ * selection, filter and seek take most of a second. Spacers above and below stand in for
+ * the rest at their measured (or, until seen, estimated) heights, so the scrollbar, the
+ * scroll position and centring on a row behave as if every row were there.
  */
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
@@ -19,9 +25,10 @@ import {
 } from "../format.js";
 
 const STYLES = /* css */ `
-:host { display: block; height: 100%; }
+:host { display: block; height: 100%; overflow-anchor: none; }
 
 .list { padding: 8px 12px 40px; }
+.spacer { pointer-events: none; }
 
 /*
  * No backdrop-filter here, deliberately.
@@ -265,12 +272,52 @@ const STYLES = /* css */ `
 }
 `;
 
+/** How far past the viewport rows are kept, each way, in pixels. */
+const OVERSCAN = 900;
+/** Heights to assume for rows and day headings never yet laid out, until one has been. */
+const ROW_GUESS = 78;
+const DAY_GUESS = 42;
+/** The gap below each row, which `offsetHeight` leaves out. */
+const ROW_GAP = 6;
+
 export class EventList extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     adoptStyles(this.shadowRoot, SHARED + STYLES);
     this._built = false;
+    this._items = [];
+    this._heights = new Map();
+    this._seen = new Set();
+    this._guess = { day: DAY_GUESS, event: ROW_GUESS };
+    this._range = null;
+    this._onScroll = () => {
+      if (this._scrollFrame) return;
+      this._scrollFrame = requestAnimationFrame(() => {
+        this._scrollFrame = null;
+        this._renderWindow(false);
+      });
+    };
+  }
+
+  connectedCallback() {
+    this.addEventListener("scroll", this._onScroll, { passive: true });
+    this._resize ??= new ResizeObserver(() => {
+      // A different width rewraps the rows: what was measured no longer holds.
+      if (this.clientWidth === this._width) return this._renderWindow(false);
+      this._width = this.clientWidth;
+      this._heights.clear();
+      this._offsets = null;
+      this._renderWindow(true);
+    });
+    this._resize.observe(this);
+  }
+
+  disconnectedCallback() {
+    this.removeEventListener("scroll", this._onScroll);
+    this._resize?.disconnect();
+    cancelAnimationFrame(this._scrollFrame);
+    this._scrollFrame = null;
   }
 
   set store(store) {
@@ -286,6 +333,10 @@ export class EventList extends HTMLElement {
       onkeydown: (event) => this._onKeydown(event),
     });
     this._stateHost = el("div");
+    this._before = el("div", { class: "spacer", role: "presentation" });
+    this._window = el("div", { role: "presentation" });
+    this._after = el("div", { class: "spacer", role: "presentation" });
+    this._list.append(this._before, this._window, this._after);
 
     this.shadowRoot.append(el("div", {}, this._notices, this._stateHost, this._list));
     this._built = true;
@@ -381,7 +432,7 @@ export class EventList extends HTMLElement {
     this._stateHost.replaceChildren();
 
     if (store.cameras.length === 0) {
-      this._list.replaceChildren();
+      this._setItems([]);
       this._stateHost.append(
         this._empty("mdi:cctv-off", "No cameras selected", "Pick at least one camera to build a timeline.")
       );
@@ -389,7 +440,7 @@ export class EventList extends HTMLElement {
     }
 
     if (groups.length === 0 && store.isFirstLoad) {
-      this._list.replaceChildren();
+      this._setItems([]);
       this._stateHost.append(this._skeleton());
       return;
     }
@@ -410,7 +461,7 @@ export class EventList extends HTMLElement {
     }
 
     if (groups.length === 0) {
-      this._list.replaceChildren();
+      this._setItems([]);
       const filtered = store.totalEventCount > 0;
       this._stateHost.append(
         filtered
@@ -433,20 +484,170 @@ export class EventList extends HTMLElement {
     }
 
     // --- the list itself, flattened so day headings and rows reconcile together
-    const items = [];
-    for (const group of groups) {
-      items.push({ type: "day", key: `day:${group.day}`, group });
-      for (const event of group.events) items.push({ type: "event", key: event.id, event });
+    if (groups !== this._groups) {
+      const items = [];
+      for (const group of groups) {
+        const heading = items.length;
+        items.push({ type: "day", key: `day:${group.day}`, group, heading });
+        for (const event of group.events) items.push({ type: "event", key: event.id, event, heading });
+      }
+      this._groups = groups;
+      this._setItems(items);
     }
+    this._renderWindow(true);
+  }
 
+  _setItems(items) {
+    this._items = items;
+    this._index = new Map(items.map((item, i) => [item.key, i]));
+    this._offsets = null;
+    this._range = null;
+    for (const key of this._seen) {
+      if (!this._index.has(key)) {
+        this._seen.delete(key);
+        this._heights.delete(key);
+      }
+    }
+    if (!items.length) {
+      this._groups = null;
+      this._window.replaceChildren();
+      this._before.style.height = this._after.style.height = "0px";
+    }
+  }
+
+  _height(item) {
+    return this._heights.get(item.key) ?? this._guess[item.type];
+  }
+
+  /** Where each item starts, from the top of the rows, with the total at the end. */
+  _layout() {
+    if (this._offsets) return this._offsets;
+    const offsets = new Float64Array(this._items.length + 1);
+    for (let i = 0; i < this._items.length; i++) offsets[i + 1] = offsets[i] + this._height(this._items[i]);
+    this._offsets = offsets;
+    return offsets;
+  }
+
+  /** The first item whose bottom is below `y`. */
+  _find(y) {
+    const offsets = this._layout();
+    let low = 0;
+    let high = this._items.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (offsets[mid + 1] <= y) low = mid + 1;
+      else high = mid;
+    }
+    return Math.max(0, low);
+  }
+
+  /** The rows' top, in the scroller's content coordinates. */
+  _rowsTop() {
+    return this._before.getBoundingClientRect().top - this.getBoundingClientRect().top - this.clientTop + this.scrollTop;
+  }
+
+  /**
+   * Put the rows that are near the viewport on the page, and nothing else.
+   *
+   * `force` redraws them even when the same range is already shown, which a change of data
+   * or selection needs and a scroll within the range does not.
+   */
+  _renderWindow(force) {
+    if (!this._built || !this._items.length) return;
+    const offsets = this._layout();
+    let top = this.scrollTop - this._rowsTop();
+    const view = this.clientHeight || 800;
+    const range = this._range;
+    if (!force && range &&
+        (range.first === 0 || top - OVERSCAN / 3 >= range.top) &&
+        (range.last === this._items.length - 1 || top + view + OVERSCAN / 3 <= range.bottom)) return;
+    // A patch can insert a whole camera-day above us. Find the old row in the new
+    // offsets before reconciling, or it can fall outside the window and be removed.
+    const anchor = this.scrollTop > 0 ? this._anchor() : null;
+    if (!range) {
+      const index = anchor && this._index.get(anchor.node.__key);
+      if (index != null) top = offsets[index] - (anchor.top - this.getBoundingClientRect().top);
+      top = Math.min(top, Math.max(0, offsets[this._items.length] - view));
+    }
+    const first = this._find(top - OVERSCAN);
+    const last = this._find(top + view + OVERSCAN);
+    // The heading of the first day shown, so that day's sticky label is there to stick.
+    const heading = this._items[first].heading;
+    const shown = [];
+    if (heading < first) shown.push(this._items[heading]);
+    for (let i = first; i <= last; i++) shown.push(this._items[i]);
+    this._range = { first, last };
+    this._space(offsets);
     reconcile(
-      this._list,
-      items,
+      this._window,
+      shown,
       (item) => item.key,
-      (item) => (item.type === "day" ? this._createDay() : this._createEvent()),
+      (item) => {
+        const fresh = !this._seen.has(item.key);
+        return item.type === "day" ? this._createDay() : this._createEvent(fresh);
+      },
       (node, item) =>
         item.type === "day" ? this._updateDay(node, item.group) : this._updateEvent(node, item.event)
     );
+    for (const item of shown) this._seen.add(item.key);
+    this._measure();
+    // Rows measured for the first time move the spacer above them. Hold the row that was at
+    // the top of the viewport where it was, which the browser's own scroll anchoring does not
+    // do across the shadow boundary.
+    if (anchor?.node.isConnected) {
+      const moved = anchor.node.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(moved) > 0.5) this.scrollTop += moved;
+    }
+  }
+
+  /** The first row showing at the top of the viewport, and where it is. */
+  _anchor() {
+    if (!this._window.children.length) return null;
+    const top = this.getBoundingClientRect().top;
+    for (const node of this._window.children) {
+      if (!node.classList.contains("event")) continue;
+      const box = node.getBoundingClientRect();
+      if (box.bottom > top) return { node, top: box.top };
+    }
+    return null;
+  }
+
+  /** Learn the real heights of what was just drawn, and correct the spacers if they differ. */
+  _measure() {
+    let changed = false;
+    const rows = [];
+    for (const node of this._window.children) {
+      const item = this._items[this._index.get(node.__key)];
+      if (!item) continue;
+      const height = node.offsetHeight + (item.type === "event" ? ROW_GAP : 0);
+      if (!height) continue;
+      if (item.type === "event") rows.push(height);
+      if (this._heights.get(item.key) !== height) {
+        this._heights.set(item.key, height);
+        changed = true;
+      }
+    }
+    if (rows.length) {
+      rows.sort((a, b) => a - b);
+      const typical = rows[rows.length >> 1];
+      if (typical !== this._guess.event) {
+        this._guess.event = typical;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this._offsets = null;
+    this._space(this._layout());
+  }
+
+  _space(offsets) {
+    const { first, last } = this._range;
+    const heading = this._items[first].heading;
+    const lift = heading < first ? this._height(this._items[heading]) : 0;
+    this._range.top = offsets[first];
+    this._range.bottom = offsets[last + 1];
+    this._before.style.height = Math.max(0, offsets[first] - lift) + "px";
+    this._after.style.height = offsets[this._items.length] - offsets[last + 1] + "px";
   }
 
   _empty(iconName, title, body) {
@@ -498,7 +699,7 @@ export class EventList extends HTMLElement {
 
   // ----------------------------------------------------------------- event row
 
-  _createEvent() {
+  _createEvent(fresh = true) {
     const refs = {};
     refs.mark = el("div", { class: "mark" }, (refs.markIcon = icon("mdi:record-circle-outline")));
     refs.time = el("span", { class: "time" });
@@ -508,7 +709,8 @@ export class EventList extends HTMLElement {
 
     const node = el(
       "button",
-      { class: "event enter", role: "option" },
+      // Only rows new to the list come in with the animation, not rows scrolled back into view.
+      { class: fresh ? "event enter" : "event", role: "option" },
       refs.mark,
       el(
         "div",
@@ -528,8 +730,24 @@ export class EventList extends HTMLElement {
   }
 
   _updateEvent(node, event) {
+    // Moving an existing button during reconciliation restarts its entrance transform,
+    // which would also shift the scroll anchor measured immediately afterwards.
+    if (node.__event) node.classList.remove("enter");
     const refs = node.__refs;
     const store = this._store;
+    const selected = String(store.selectedEventId === event.id);
+    // A row's content follows only from the row and the two store objects read below, all
+    // replaced rather than changed in place, so an unchanged row only restates its selection.
+    if (node.__event === event && node.__relevance === store.relevance && node.__devices === store.devices) {
+      if (node.dataset.selected !== selected) {
+        node.dataset.selected = selected;
+        node.setAttribute("aria-selected", selected);
+      }
+      return;
+    }
+    node.__event = event;
+    node.__relevance = store.relevance;
+    node.__devices = store.devices;
 
     // Leading mark reflects the most significant trigger.
     const kinds = store.eventKinds(event);
@@ -659,9 +877,9 @@ export class EventList extends HTMLElement {
       refs.facts.append(el("span", { class: "badge badge--error" }, "Unplayable"));
     }
 
-    node.dataset.selected = String(store.selectedEventId === event.id);
+    node.dataset.selected = selected;
     node.dataset.playable = String(Boolean(event.playable));
-    node.setAttribute("aria-selected", String(store.selectedEventId === event.id));
+    node.setAttribute("aria-selected", selected);
     node.disabled = !event.playable;
 
     node.onclick = () => {
@@ -673,21 +891,46 @@ export class EventList extends HTMLElement {
 
   _onKeydown(keyEvent) {
     if (keyEvent.key !== "ArrowDown" && keyEvent.key !== "ArrowUp") return;
-    const rows = [...this._list.querySelectorAll("button.event:not([disabled])")];
-    if (rows.length === 0) return;
-    const index = rows.indexOf(keyEvent.composedPath()[0]);
-    const next = rows[index + (keyEvent.key === "ArrowDown" ? 1 : -1)];
+    const step = keyEvent.key === "ArrowDown" ? 1 : -1;
+    const from = this._index.get(keyEvent.composedPath()[0]?.__key);
+    if (from === undefined) return;
+    let index = from + step;
+    while (this._items[index] && !(this._items[index].type === "event" && this._items[index].event.playable)) index += step;
+    const next = this._items[index];
     if (!next) return;
     keyEvent.preventDefault();
-    next.focus();
-    next.scrollIntoView({ block: "nearest" });
+    const row = this._reveal(next.key, "nearest");
+    row?.focus();
   }
 
-  /** Move focus to the row for an event, used when stepping from the player. */
-  focusEvent(id) {
-    const rows = [...this._list.querySelectorAll("button.event")];
-    const row = rows.find((node) => node.__key === id);
-    if (row) row.scrollIntoView({ block: "nearest" });
+  /** Reveal a recording without taking keyboard focus from the control that selected it. */
+  focusEvent(id, block = "nearest") {
+    this._reveal(id, block);
+  }
+
+  /**
+   * Bring a row onto the page and scroll to it. Rows far from the viewport do not exist, so
+   * this scrolls near it first, draws that part of the list, and then lets the browser place
+   * the real row exactly as `scrollIntoView` always has.
+   */
+  _reveal(id, block) {
+    const index = this._index?.get(id);
+    if (index === undefined) return null;
+    let row = this._rowNode(id);
+    if (!row) {
+      const offsets = this._layout();
+      const height = this._height(this._items[index]);
+      this.scrollTop = this._rowsTop() + offsets[index] - (this.clientHeight - height) / 2;
+      this._renderWindow(true);
+      row = this._rowNode(id);
+    }
+    row?.scrollIntoView({ block, inline: "nearest" });
+    return row;
+  }
+
+  _rowNode(id) {
+    for (const node of this._window.children) if (node.__key === id) return node;
+    return null;
   }
 }
 

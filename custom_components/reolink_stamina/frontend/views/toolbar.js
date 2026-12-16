@@ -22,6 +22,7 @@ const STYLES = /* css */ `
 :host { display: block; position: relative; z-index: 3; }
 
 .bar {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -161,7 +162,17 @@ const STYLES = /* css */ `
 
 /* ----------------------------------------------------------------- cameras */
 
-.cams { max-height: 320px; }
+/*
+ * The camera list hangs off the whole bar rather than off its button, which wraps to either
+ * side on a narrow panel. The bar is as wide as the panel, whatever Home Assistant's sidebar
+ * leaves it. With no positioned anchor, the list still starts just under the button.
+ */
+.anchor--cams { position: static; }
+.anchor--cams .pop { top: auto; margin-top: 6px; right: 10px; max-width: min(340px, calc(100% - 20px)); }
+/* Tight enough that both buttons share a line; they wrap where even that does not fit. */
+.pop__foot .btn { white-space: nowrap; padding-inline: 10px; }
+/* Gives up rows on a short screen, so the two buttons under them stay on it. */
+.cams { max-height: clamp(96px, 100dvh - 320px, 320px); }
 .cams__group { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--rv-text-dim); padding: 10px 6px 4px; }
 .cam {
   display: flex;
@@ -173,6 +184,16 @@ const STYLES = /* css */ `
   text-align: left;
   font-size: 0.88rem;
 }
+.cam-row { display: flex; align-items: center; gap: 4px; }
+.cam-row .cam { flex: 1; min-width: 0; }
+/* Always shown rather than on hover, which a phone does not have. */
+.cam__only {
+  flex: 0 0 auto; min-width: 48px; min-height: 34px; padding: 0 8px;
+  border-radius: var(--rv-radius-sm); font-size: 0.78rem; font-weight: 600; color: var(--rv-accent);
+}
+.cam__only:hover:not(:disabled) { background: color-mix(in srgb, var(--rv-accent) 14%, transparent); }
+.cam__only:disabled { opacity: 0.35; }
+.pop__all[aria-disabled="true"] { opacity: 0.45; }
 .cam:hover { background: color-mix(in srgb, var(--rv-accent) 10%, transparent); }
 .check {
   width: 18px; height: 18px;
@@ -183,7 +204,8 @@ const STYLES = /* css */ `
 .check[data-state="on"] { background: var(--rv-accent); border-color: var(--rv-accent); color: var(--rv-text-on-accent); }
 .check[data-state="off"] .icon { display: none; }
 .check .icon { --mdc-icon-size: 13px; width: 13px; height: 13px; }
-.pop__foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rv-line); display: flex; }
+.pop__foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rv-line); display: flex;
+  justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 
 /*
  * On a phone the toolbar gives its height back to the list.
@@ -380,8 +402,18 @@ export class StaminaToolbar extends HTMLElement {
     );
 
     this._camsPop = el("div", { class: "pop pop--right", hidden: true });
-    const camsAnchor = el("div", { class: "anchor" }, this._camsBtn, this._camsPop);
+    const camsAnchor = el("div", { class: "anchor anchor--cams" }, this._camsBtn, this._camsPop);
 
+    this._timeline = el("button", {
+      class: "preset",
+      text: "Timeline",
+      onclick: () => store.toggleTimeline(),
+    });
+    this._recordings = el("button", {
+      class: "preset",
+      text: "All recordings",
+      onclick: () => store.toggleRecordings(),
+    });
     const line1 = el(
       "div",
       { class: "line" },
@@ -389,6 +421,7 @@ export class StaminaToolbar extends HTMLElement {
       dateAnchor,
       this._next,
       presetsWrap,
+      el("div", { class: "presets" }, this._timeline, this._recordings),
       el("div", { class: "spacer" }),
       this._fresh,
       this._refresh,
@@ -400,7 +433,7 @@ export class StaminaToolbar extends HTMLElement {
     this._filters = el("div", { class: "line row--tight" });
     this._unusualHost = el("span", { class: "row--tight" });
     this._hiddenNote = el("div", { class: "hidden-note" });
-    const line2 = el(
+    this._filterRow = el(
       "div",
       { class: "collapse collapse--filters" },
       el(
@@ -417,7 +450,7 @@ export class StaminaToolbar extends HTMLElement {
       )
     );
 
-    this.shadowRoot.append(el("div", { class: "bar" }, line1, line2));
+    this.shadowRoot.append(el("div", { class: "bar" }, line1, this._filterRow));
     this._built = true;
   }
 
@@ -427,6 +460,10 @@ export class StaminaToolbar extends HTMLElement {
     // Nothing learned means nothing to show, and for one camera the picker already offers it
     // against the same data.
     this._learned.hidden = !store.relevanceEnabled || store.cameras.length < 2;
+
+    this._timeline.setAttribute("aria-pressed", String(store.timeline));
+    this._recordings.setAttribute("aria-pressed", String(store.allRecordings));
+    this._filterRow.style.display = store.allRecordings ? "none" : "";
 
     // Date label
     this._dateLabel.textContent = store.isSingleDay
@@ -639,28 +676,52 @@ export class StaminaToolbar extends HTMLElement {
   _renderCameras() {
     const store = this._store;
     const content = el("div", { class: "cams scroll" });
+    // Every patch from the recorder redraws this list, so hold on to the reader's place.
+    const scrolled = this._camsPop.querySelector(".cams")?.scrollTop || 0;
+    const focused = this.shadowRoot.activeElement?.dataset.key;
 
     for (const device of store.usableDevices) {
       content.append(el("div", { class: "cams__group", text: device.name }));
       for (const camera of device.cameras) {
         const selected = store.isCameraSelected(device.entry_id, camera.channel);
+        const key = this._store.cameraKey(device.entry_id, camera.channel);
+        const only = `Show only ${camera.name} on ${device.name}`;
         content.append(
           el(
-            "button",
-            {
-              class: "cam",
+            "div",
+            { class: "cam-row" },
+            el(
+              "button",
+              {
+                class: "cam",
+                role: "checkbox",
+                "aria-checked": String(selected),
+                dataset: { key },
+                disabled: !camera.can_playback,
+                onclick: () => {
+                  store.toggleCamera(device.entry_id, camera.channel);
+                  this.render();
+                },
+              },
+              el(
+                "span",
+                { class: "check", dataset: { state: selected ? "on" : "off" } },
+                icon("mdi:check")
+              ),
+              el("span", { class: "truncate", text: camera.name })
+            ),
+            el("button", {
+              class: "cam__only",
+              text: "Only",
+              title: only,
+              "aria-label": only,
+              dataset: { key: `only:${key}` },
               disabled: !camera.can_playback,
               onclick: () => {
-                store.toggleCamera(device.entry_id, camera.channel);
+                store.selectOnlyCamera(device.entry_id, camera.channel);
                 this.render();
               },
-            },
-            el(
-              "span",
-              { class: "check", dataset: { state: selected ? "on" : "off" } },
-              icon("mdi:check")
-            ),
-            el("span", { class: "truncate", text: camera.name })
+            })
           )
         );
       }
@@ -671,6 +732,22 @@ export class StaminaToolbar extends HTMLElement {
       el(
         "div",
         { class: "pop__foot" },
+        el(
+          "button",
+          {
+            class: "btn btn--quiet pop__all",
+            // Not `disabled`, which would drop the focus of whoever just pressed it.
+            "aria-disabled": String(store.allCamerasSelected),
+            dataset: { key: "all" },
+            onclick: () => {
+              if (store.allCamerasSelected) return;
+              store.selectAllCameras();
+              this.render();
+            },
+          },
+          icon("mdi:check-all"),
+          "All cameras"
+        ),
         el(
           "button",
           {
@@ -685,6 +762,10 @@ export class StaminaToolbar extends HTMLElement {
         )
       )
     );
+    content.scrollTop = scrolled;
+    if (focused) {
+      [...this._camsPop.querySelectorAll("[data-key]")].find((node) => node.dataset.key === focused)?.focus();
+    }
   }
 }
 

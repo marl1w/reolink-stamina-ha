@@ -46,6 +46,8 @@ export class StaminaStore extends EventTarget {
 
     /** Enabled filter group ids. Detections only until the user says otherwise. */
     this.filters = new Set(DEFAULT_FILTERS);
+    this.allRecordings = false;
+    this.timeline = false;
 
     /** @type {Map<string, object>} keyed by `entry|channel|date` */
     this.buckets = new Map();
@@ -122,9 +124,17 @@ export class StaminaStore extends EventTarget {
   }
 
   destroy() {
+    this._detached = true;
     this._generation += 1;
     if (this._resubscribeTimer) clearTimeout(this._resubscribeTimer);
     this._unsubscribe();
+  }
+
+  reconnect() {
+    if (!this._detached) return;
+    this._detached = false;
+    if (!this.loadingDevices) this._resubscribe();
+    this._emit({ events: false });
   }
 
   _unsubscribe() {
@@ -166,6 +176,38 @@ export class StaminaStore extends EventTarget {
       this.cameras = [...this.cameras, { entry_id: entryId, channel }];
     }
     this._afterSelectionChange();
+  }
+
+  /** Just this one, whichever device it is on. */
+  selectOnlyCamera(entryId, channel) {
+    this.cameras = [{ entry_id: entryId, channel }];
+    this._afterSelectionChange(true);
+  }
+
+  selectAllCameras() {
+    this._selectAllCameras();
+    this._afterSelectionChange(true);
+  }
+
+  get allCamerasSelected() {
+    return this.usableDevices.every((device) =>
+      device.cameras.every(
+        (camera) => !camera.can_playback || this.isCameraSelected(device.entry_id, camera.channel)
+      )
+    );
+  }
+
+  _afterSelectionChange(immediate = false) {
+    for (const [key, bucket] of this.buckets) {
+      if (!this.isCameraSelected(bucket.entry_id, bucket.channel)) this.buckets.delete(key);
+    }
+    this._eventsCache = null;
+    // A clip that left the list must not reopen by itself when its camera returns.
+    if (this.selectedEventId && !this.selectedEvent) this.selectedEventId = null;
+    this._persist();
+    if (immediate) this._resubscribe();
+    else this._scheduleResubscribe();
+    this._emit({ events: false });
   }
 
   toggleDevice(entryId) {
@@ -221,12 +263,6 @@ export class StaminaStore extends EventTarget {
     );
   }
 
-  _afterSelectionChange() {
-    this._persist();
-    this._emit();
-    this._scheduleResubscribe();
-  }
-
   completeSetup() {
     this.setupDone = true;
     this._persist();
@@ -243,19 +279,7 @@ export class StaminaStore extends EventTarget {
   // ----------------------------------------------------------------- date range
 
   setRangePreset(id) {
-    const preset = RANGE_PRESETS.find((item) => item.id === id);
-    if (!preset) return;
-    const today = new Date();
-    if (preset.single) {
-      const day = isoDate(addDays(today, -preset.days));
-      this.startDate = day;
-      this.endDate = day;
-    } else {
-      this.endDate = isoDate(today);
-      this.startDate = isoDate(addDays(today, -preset.days));
-    }
-    this.rangePreset = id;
-    this._afterRangeChange();
+    if (this.setRangePresetSilently(id)) this._afterRangeChange();
   }
 
   setSingleDay(isoValue) {
@@ -309,6 +333,33 @@ export class StaminaStore extends EventTarget {
 
   // -------------------------------------------------------------------- filters
 
+  toggleTimeline() {
+    this.timeline = !this.timeline;
+    this._persist();
+    this._emit({ events: false });
+  }
+
+  /**
+   * Switch between detections and every recording, staying where the user was.
+   *
+   * `whereAmI`, when the panel provides it, says which camera and instant are on screen:
+   * the playing recording and its playhead, or the timeline's ruler. Once the other mode's
+   * rows arrive, the row on that camera holding that instant is brought back, playing if
+   * something was playing, and at the same second.
+   */
+  toggleRecordings() {
+    const here = this.whereAmI?.() || null;
+    this._resume = here ? { ...here, until: Date.now() + 60_000 } : null;
+    this.resumed = null;
+    this.allRecordings = !this.allRecordings;
+    this.buckets.clear();
+    this.selectedEventId = null;
+    this._persist();
+    clearTimeout(this._resubscribeTimer);
+    this._resubscribe();
+    this._emit();
+  }
+
   toggleFilter(id) {
     if (this.filters.has(id)) this.filters.delete(id);
     else this.filters.add(id);
@@ -340,6 +391,8 @@ export class StaminaStore extends EventTarget {
   // --------------------------------------------------------------- subscriptions
 
   _scheduleResubscribe() {
+    // Reject old patches immediately, even during the checkbox/date debounce.
+    this._generation += 1;
     // Coalesce rapid selection changes into a single subscription.
     if (this._resubscribeTimer) clearTimeout(this._resubscribeTimer);
     this._resubscribeTimer = setTimeout(() => {
@@ -349,6 +402,9 @@ export class StaminaStore extends EventTarget {
   }
 
   async _resubscribe({ force = false } = {}) {
+    clearTimeout(this._resubscribeTimer);
+    this._resubscribeTimer = null;
+    if (this._detached) return;
     this._generation += 1;
     const generation = this._generation;
     this._unsubscribe();
@@ -371,7 +427,13 @@ export class StaminaStore extends EventTarget {
     }));
 
     const eventsPromise = this.api.subscribeEvents(
-      { targets, startDate: this.startDate, endDate: this.endDate, force },
+      {
+        targets,
+        startDate: this.startDate,
+        endDate: this.endDate,
+        allRecordings: this.allRecordings,
+        force,
+      },
       (message) => {
         if (generation !== this._generation) return;
         this._onEventsMessage(message);
@@ -533,6 +595,7 @@ export class StaminaStore extends EventTarget {
       })
     );
 
+    if (this._relevanceKey !== key) return;
     this.relevance = found;
     this.relevanceEnabled = enabled;
     if (!enabled) this.unusualOnly = false;
@@ -558,6 +621,67 @@ export class StaminaStore extends EventTarget {
     });
   }
 
+  /**
+   * After a mode switch, find the row that holds the instant the user was looking at.
+   *
+   * Waits for that camera's day to load. In detections mode the instant may fall between
+   * detections; then the nearest detection on that camera is shown, without a seek.
+   */
+  _resumeWhereLeft() {
+    const want = this._resume;
+    if (!want) return;
+    if (Date.now() > want.until) {
+      this._resume = null;
+      return;
+    }
+    const date = isoDate(new Date(want.time));
+    const day = [...this.buckets.values()].find((bucket) =>
+      bucket.entry_id === want.entry_id && bucket.channel === want.channel &&
+      bucket.date === date);
+    if (!day?.loaded) return;
+    const rows = this.events.filter((row) => row.playable && row.entry_id === want.entry_id && row.channel === want.channel);
+    let row = rows.find((item) => Date.parse(item.start) <= want.time && want.time < Date.parse(item.end));
+    const exact = Boolean(row);
+    if (!row && want.exact) {
+      if (!day.updating) this._resume = null;
+      return;
+    }
+    row ??= rows.reduce((best, item) => {
+      const gap = Math.abs(Date.parse(item.start) - want.time);
+      return !best || gap < best.gap ? { item, gap } : best;
+    }, null)?.item;
+    if (!row && day.updating) return;
+    this._resume = null;
+    if (!row) return;
+    const seek = exact ? Math.max(0, Math.floor((want.time - Date.parse(row.start)) / 1000)) : null;
+    this.resumed = { id: row.id, seek, play: want.playing };
+    if (want.playing) this.selectedEventId = row.id;
+  }
+
+  /**
+   * Show a camera at a moment, loading its day first if the range does not hold it. The
+   * recording there plays from that second; only non-exact requests may fall back to a nearby clip.
+   */
+  goTo({ entry_id, channel, time, exact = false }) {
+    // A typed time outside the visible detections needs the full NVR timeline.
+    const switchMode = exact && !this.allRecordings;
+    if (switchMode) this.allRecordings = true;
+    this._resume = { entry_id, channel, time, exact, playing: true, until: Date.now() + 60_000 };
+    this.resumed = null;
+    const day = isoDate(new Date(time));
+    if (day < this.startDate || day > this.endDate) {
+      this.setSingleDay(day);
+      return;
+    }
+    if (switchMode) {
+      this._afterRangeChange();
+      return;
+    }
+    this._eventsCache = null;
+    this._resumeWhereLeft();
+    this._emit({ events: false });
+  }
+
   /** Force a refresh of everything currently on screen. */
   refresh() {
     this._resubscribe({ force: true });
@@ -577,6 +701,8 @@ export class StaminaStore extends EventTarget {
     } else {
       return;
     }
+    this._eventsCache = null;
+    this._resumeWhereLeft();
     this._emit();
   }
 
@@ -591,7 +717,7 @@ export class StaminaStore extends EventTarget {
     } else {
       return;
     }
-    this._emit();
+    this._emit({ events: false });
   }
 
   // ---------------------------------------------------------------- derived data
@@ -614,6 +740,10 @@ export class StaminaStore extends EventTarget {
     const all = [];
     for (const bucket of this.buckets.values()) {
       for (const event of bucket.events || []) {
+        if (this.allRecordings) {
+          all.push(event);
+          continue;
+        }
         const kinds = this.eventKinds(event);
         if (kinds.length === 0) {
           // Nothing detected and nothing tagged: continuous recording, which real devices
@@ -626,24 +756,32 @@ export class StaminaStore extends EventTarget {
         all.push(event);
       }
     }
-    all.sort((a, b) => (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
+    // ISO strings sort by wall time across the repeated hour when clocks go back.
+    const starts = new Map(all.map((row) => [row, Date.parse(row.start)]));
+    all.sort((a, b) => starts.get(b) - starts.get(a));
     // Last, so it narrows what the other filters left rather than competing with them:
     // "unusual" is a judgement about a row, not another kind of thing to show.
-    if (this.unusualOnly && this.relevanceEnabled) {
+    if (!this.allRecordings && this.unusualOnly && this.relevanceEnabled) {
       return all.filter((event) => this.isUnusual(event));
     }
     return all;
   }
 
-  /** Events grouped by local day, for the list's sticky headings. */
+  /** Events grouped by local day, for the list's sticky headings. Kept while `events` is. */
   get eventsByDay() {
+    const events = this.events;
+    if (this._byDay?.events === events) return this._byDay.groups;
     const groups = new Map();
-    for (const event of this.events) {
-      const day = event.start.slice(0, 10);
+    for (const event of events) {
+      // Row clocks use the browser zone. Grouping by recorder date can even reorder
+      // interleaved rows from two recorders on opposite sides of midnight.
+      const day = isoDate(new Date(event.start));
       if (!groups.has(day)) groups.set(day, []);
       groups.get(day).push(event);
     }
-    return [...groups.entries()].map(([day, events]) => ({ day, events }));
+    const result = [...groups.entries()].map(([day, rows]) => ({ day, events: rows }));
+    this._byDay = { events, groups: result };
+    return result;
   }
 
   /**
@@ -750,33 +888,45 @@ export class StaminaStore extends EventTarget {
   }
 
   selectEvent(id) {
+    this._resume = null;
     this.selectedEventId = id;
-    this._emit();
+    this._emit({ events: false });
+  }
+
+  get _navigationEvents() {
+    const selected = this.timeline && this.selectedEvent;
+    if (!selected) return this.events;
+    return this.events.filter((row) => row.playable &&
+      row.entry_id === selected.entry_id && row.channel === selected.channel);
   }
 
   /** Step to the adjacent event in the filtered list, for the player's prev/next. */
   stepEvent(delta) {
-    const events = this.events;
+    const events = this._navigationEvents;
     const index = events.findIndex((event) => event.id === this.selectedEventId);
     if (index === -1) return false;
     const next = events[index + delta];
     if (!next) return false;
     this.selectedEventId = next.id;
-    this._emit();
+    this._emit({ events: false });
     return true;
   }
 
   hasAdjacentEvent(delta) {
-    const events = this.events;
+    const events = this._navigationEvents;
     const index = events.findIndex((event) => event.id === this.selectedEventId);
     return index !== -1 && Boolean(events[index + delta]);
   }
 
   // ------------------------------------------------------------------ persistence
 
-  _emit() {
-    // Any state change invalidates the derived, filtered event list.
-    this._eventsCache = null;
+  /**
+   * Tell the views. Any change invalidates the derived, filtered event list, except the few
+   * that cannot alter it (which row is selected, whether the timeline is open): re-sorting a
+   * week of footage on every click was most of the cost of selecting a row.
+   */
+  _emit({ events = true } = {}) {
+    if (events) this._eventsCache = null;
     this.dispatchEvent(new CustomEvent("changed"));
   }
 
@@ -790,6 +940,8 @@ export class StaminaStore extends EventTarget {
           endDate: this.endDate,
           rangePreset: this.rangePreset,
           filters: [...this.filters],
+          allRecordings: this.allRecordings,
+          timeline: this.timeline,
           setupDone: this.setupDone,
           seenVersion: this.seenVersion,
         })
@@ -817,6 +969,8 @@ export class StaminaStore extends EventTarget {
       this.filters = new Set(saved.filters);
       this._restoredFilters = true;
     }
+    this.allRecordings = saved.allRecordings === true;
+    this.timeline = saved.timeline === true;
     this.setupDone = Boolean(saved.setupDone);
 
     // Restore the range only if it is still searchable; otherwise fall back to today.
@@ -849,5 +1003,6 @@ export class StaminaStore extends EventTarget {
       this.startDate = isoDate(addDays(today, -preset.days));
     }
     this.rangePreset = id;
+    return true;
   }
 }

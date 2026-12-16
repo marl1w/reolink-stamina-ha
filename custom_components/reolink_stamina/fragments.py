@@ -36,6 +36,7 @@ tests/test_upstream_contract.py pins it.
 from __future__ import annotations
 
 import datetime as dt
+import inspect
 import logging
 
 from homeassistant.core import callback
@@ -83,15 +84,6 @@ def async_fragment_path(
     Raises FragmentsUnsupportedError if the Reolink integration no longer exposes the
     proxy this relies on, so the caller can fall back rather than fail.
     """
-    try:
-        from homeassistant.components.reolink.views import (
-            async_generate_playback_proxy_url,
-        )
-    except ImportError as err:  # pragma: no cover - exercised by the contract test
-        raise FragmentsUnsupportedError(
-            "The installed Reolink integration does not expose its playback proxy"
-        ) from err
-
     if end <= start:
         raise ValueError("A fragment must end after it starts")
     length = (end - start).total_seconds()
@@ -111,4 +103,34 @@ def async_fragment_path(
         stream,
         name,
     )
-    return async_generate_playback_proxy_url(entry_id, channel, name, stream, VOD_TYPE_NVR_DOWNLOAD)
+    path = legacy_proxy_path(entry_id, channel, name, stream, VOD_TYPE_NVR_DOWNLOAD)
+    if path is None:
+        raise FragmentsUnsupportedError(
+            "The installed Reolink integration does not expose its playback proxy"
+        )
+    return path
+
+
+def legacy_proxy_path(
+    entry_id: str, channel: int, filename: str, stream: str, vod_type: str
+) -> str | None:
+    """Return the Reolink integration's file proxy path, or None where it no longer has one.
+
+    Home Assistant 2026.12 replaced the proxy that served a recorder file by name with an
+    HLS session addressed by a token, keeping the function's name and changing what it
+    takes. Calling the old form there raised a TypeError on every request that wanted a
+    whole file, so the signature is checked rather than trusted.
+    """
+    try:
+        from homeassistant.components.reolink.views import (
+            async_generate_playback_proxy_url,
+        )
+    except ImportError:
+        return None
+    try:
+        parameters = inspect.signature(async_generate_playback_proxy_url).parameters
+    except (TypeError, ValueError):
+        return None
+    if len(parameters) < 5:
+        return None
+    return async_generate_playback_proxy_url(entry_id, channel, filename, stream, vod_type)

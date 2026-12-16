@@ -13,7 +13,6 @@ import logging
 from typing import Any
 
 from homeassistant.components import websocket_api
-from homeassistant.components.reolink.views import async_generate_playback_proxy_url
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
@@ -21,6 +20,7 @@ import voluptuous as vol
 
 from ..const import DOMAIN, SEARCH_WINDOW_DAYS
 from ..flv_proxy import async_flv_path
+from ..fragments import legacy_proxy_path
 from ..playback_route import PlaybackRouteError, Recording, async_playback_is_file
 from ..reolink_registry import (
     DeviceUnavailableError,
@@ -64,6 +64,7 @@ async def _async_resolve_file(
     stream: str,
     start: str,
     end: str,
+    all_recordings: bool = False,
 ) -> dict[str, Any] | None:
     """Find the recording covering a time window in a given resolution.
 
@@ -84,12 +85,14 @@ async def _async_resolve_file(
         stream,
         date,
         options.split_minutes,
-        include_unlabelled=options.include_unlabelled,
+        include_unlabelled=options.include_unlabelled or all_recordings,
     )
     if task is not None:
         await task
 
-    record = cache.peek_day(entry_id, channel, stream, date, options.include_unlabelled)
+    record = cache.peek_day(
+        entry_id, channel, stream, date, options.include_unlabelled or all_recordings
+    )
     if record is None:
         return None
 
@@ -111,6 +114,7 @@ async def _async_resolve_playback_fields(
     filename: str,
     start: str,
     end: str,
+    all_recordings: bool = False,
 ) -> dict[str, Any] | None:
     """Fill in the fields the playback endpoint needs, refetching if the cache is old.
 
@@ -118,7 +122,9 @@ async def _async_resolve_playback_fields(
     refused by the recorder. Rather than fail, search that day again so the record is
     rewritten in the current shape.
     """
-    resolved = await _async_resolve_file(hass, data, entry_id, channel, stream, start, end)
+    resolved = await _async_resolve_file(
+        hass, data, entry_id, channel, stream, start, end, all_recordings
+    )
     if resolved is not None and resolved.get("playback_id"):
         return resolved
 
@@ -133,12 +139,14 @@ async def _async_resolve_playback_fields(
         stream,
         date,
         data.options.split_minutes,
-        include_unlabelled=data.options.include_unlabelled,
+        include_unlabelled=data.options.include_unlabelled or all_recordings,
         force=True,
     )
     if task is not None:
         await task
-    return await _async_resolve_file(hass, data, entry_id, channel, stream, start, end)
+    return await _async_resolve_file(
+        hass, data, entry_id, channel, stream, start, end, all_recordings
+    )
 
 
 @callback
@@ -178,6 +186,7 @@ def _async_playback_target(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/stream_url",
+        vol.Optional("all_recordings", default=False): cv.boolean,
         vol.Required("entry_id"): cv.string,
         vol.Required("channel"): vol.Coerce(int),
         vol.Required("stream"): cv.string,
@@ -249,6 +258,7 @@ async def ws_stream_url(
             filename,
             msg["start"],
             msg["end"],
+            msg["all_recordings"],
         )
         if resolved is None:
             connection.send_error(
@@ -318,10 +328,15 @@ async def ws_stream_url(
         except Exception:
             _LOGGER.debug("Could not measure the playback route", exc_info=True)
             as_file = False
-        if as_file:
-            result["path"] = async_generate_playback_proxy_url(
-                play_entry_id, play_channel, filename, msg["stream"], "Download"
-            )
+        # Newer Home Assistant has no file proxy to hand the browser; the pass-through
+        # path is then returned and the panel's own ladder converts it if it must.
+        file_path = (
+            legacy_proxy_path(play_entry_id, play_channel, filename, msg["stream"], "Download")
+            if as_file
+            else None
+        )
+        if file_path is not None:
+            result["path"] = file_path
             result["mime"] = "video/mp4"
             result["file_seek"] = seek
             result["file"] = True
@@ -424,6 +439,7 @@ STATUS_UNKNOWN = "unknown"
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/recording_status",
+        vol.Optional("all_recordings", default=False): cv.boolean,
         vol.Required("entry_id"): cv.string,
         vol.Required("channel"): vol.Coerce(int),
         vol.Required("stream"): cv.string,
@@ -476,6 +492,7 @@ async def ws_recording_status(
     entry_id = msg["entry_id"]
     channel = msg["channel"]
     stream = msg["stream"]
+    all_recordings = msg["all_recordings"]
 
     task = cache.async_ensure_day(
         entry_id,
@@ -483,13 +500,15 @@ async def ws_recording_status(
         stream,
         date,
         options.split_minutes,
-        include_unlabelled=options.include_unlabelled,
+        include_unlabelled=options.include_unlabelled or all_recordings,
         force=True,
     )
     if task is not None:
         await task
 
-    record = cache.peek_day(entry_id, channel, stream, date, options.include_unlabelled)
+    record = cache.peek_day(
+        entry_id, channel, stream, date, options.include_unlabelled or all_recordings
+    )
     if record is None or record.error:
         # The device could not be asked. Saying "deleted" here would be a guess dressed up
         # as a finding, and the panel's existing advice is the better answer to a maybe.

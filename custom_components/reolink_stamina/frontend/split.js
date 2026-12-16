@@ -35,6 +35,21 @@ export const PLAYER_MIN = 360;
 export const SPLIT_MIN_WIDTH = 900;
 /** The divider's hit area. Exported so the panel's CSS and its arithmetic cannot disagree. */
 export const GUTTER = 9;
+/** The camera timeline's narrowest docked column, and its width for a single camera. */
+export const TIMELINE_WIDTH = 160;
+/** The widest the docked column may be dragged or grow to fit the selected cameras. */
+export const TIMELINE_MAX = 420;
+export const TIMELINE_KEY = "reolink_stamina.timeline_width";
+
+/**
+ * The docked column's width: `desired` held between the floor and what the panel can spare
+ * after the list and the player have their minimums. `desired` is a width the user dragged
+ * to, or, before they have, the one that fits every selected camera's icons.
+ */
+export function dockWidth(desired, width) {
+  const limit = Math.min(TIMELINE_MAX, Math.floor(width - LIST_MIN - PLAYER_MIN - GUTTER));
+  return Math.max(TIMELINE_WIDTH, Math.min(Math.round(desired || TIMELINE_WIDTH), limit));
+}
 
 /** What the player opens at, before anyone has dragged anything. */
 const OPENING_SHARE = 0.46;
@@ -46,6 +61,34 @@ const WIDTH_KEY = "reolink_stamina.player_width";
 /** Whether the panel, at this size, can hold the list and the player side by side. */
 export function splitFits(width, height) {
   return width >= SPLIT_MIN_WIDTH && width >= height;
+}
+
+/**
+ * Shorter than this on its short side and the panel is on a phone. The short side, so a
+ * phone held sideways (844x390) is still a phone and a tablet held upright (768x1024) is not.
+ */
+export const PHONE_MAX = 600;
+
+/** A phone: the overlay layout, on a panel whose short side is a phone's. */
+export function isPhone(width, height) {
+  return !splitFits(width, height) && width > 0 && Math.min(width, height) < PHONE_MAX;
+}
+
+/**
+ * Where the optional timeline goes: `"docked"` as a column of its own, `"floating"` over the
+ * panel when there is no room for one without squeezing the list or the player, or `null`
+ * while it is closed.
+ */
+export function timelinePlacement(open, width, height) {
+  if (!open) return null;
+  const least = TIMELINE_WIDTH + LIST_MIN + GUTTER + PLAYER_MIN;
+  return splitFits(width, height) && width >= least ? "docked" : "floating";
+}
+
+/** The space the list and player share: the panel, less the divider and any docked timeline. */
+export function sharedWidth(width, height, timelineOpen, desired) {
+  const dock = timelinePlacement(timelineOpen, width, height) === "docked" ? dockWidth(desired, width) : 0;
+  return Math.max(0, width - GUTTER - dock);
 }
 
 /**
@@ -72,9 +115,9 @@ export function openingPlayerWidth(total) {
  * resizing the window takes the difference out of the list and leaves the picture the size
  * it was set to.
  */
-export function readPlayerWidth() {
+export function readPlayerWidth(key = WIDTH_KEY) {
   try {
-    const saved = Number(localStorage.getItem(WIDTH_KEY));
+    const saved = Number(localStorage.getItem(key));
     return Number.isFinite(saved) && saved > 0 ? saved : null;
   } catch {
     return null;
@@ -82,10 +125,10 @@ export function readPlayerWidth() {
 }
 
 /** Remember a dragged width, or forget it again when the divider is reset. */
-export function savePlayerWidth(width) {
+export function savePlayerWidth(width, key = WIDTH_KEY) {
   try {
-    if (width === null) localStorage.removeItem(WIDTH_KEY);
-    else localStorage.setItem(WIDTH_KEY, String(Math.round(width)));
+    if (width === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(width)));
   } catch {
     // Private browsing or a full quota: the divider simply starts over next time.
   }

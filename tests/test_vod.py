@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from zoneinfo import ZoneInfo
 
 from homeassistant.util import dt as dt_util
 from reolink_aio.typings import VOD_trigger
@@ -194,6 +195,28 @@ def test_zero_byte_recording_is_not_playable() -> None:
     """A clip reporting no bytes should not open a player that cannot work."""
     event = _events([_file(14, 0, size=0)])[0]
     assert event["playable"] is False
+
+
+def test_elapsed_recording_time_across_clock_changes() -> None:
+    """Both the seek into a parent file and the player clock count real seconds."""
+    zone = ZoneInfo("America/New_York")
+
+    class Segment(FakeVodFile):
+        @property
+        def playback_time(self):
+            return (self.start_time - dt.timedelta(days=1)).astimezone(dt.UTC)
+
+    for month, day, hours in [(3, 8, 23), (11, 1, 25)]:
+        start = dt.datetime(2026, month, day, tzinfo=zone)
+        end = start + dt.timedelta(days=1)
+        assert serialize_file(FakeVodFile(start, end))["duration"] == hours * 3600
+
+        assert serialize_file(Segment(end, end))["offset"] == hours * 3600
+
+    repeated = dt.datetime(2026, 11, 1, 1, tzinfo=zone)
+    end = repeated.replace(hour=2)
+    rows = _events([FakeVodFile(repeated.replace(fold=fold), end) for fold in (0, 1)])
+    assert rows[0]["id"] != rows[1]["id"]
 
 
 def test_event_id_is_stable() -> None:
@@ -701,6 +724,22 @@ async def test_search_day_measures_the_convention_once_for_the_whole_result(hass
 # ----------------------------------------------- what a row is: sensors before the NVR
 
 
+async def test_history_covers_the_recorders_midnight(hass, patch_host) -> None:
+    """The recorder's last seconds can fall outside the HA calendar day."""
+    from unittest.mock import patch
+
+    start = dt.datetime(2026, 8, 3, 23, 59, tzinfo=dt.timezone(dt.timedelta(hours=-7)))
+    end = start + dt.timedelta(minutes=2)
+    patch_host.api._files = {"sub": [FakeVodFile(start, end)]}
+    with patch(
+        "custom_components.reolink_stamina.detections.async_detections_in_window",
+        return_value=[{"at": "2026-08-04T07:00:01Z", "kind": "person"}],
+    ) as history:
+        files, _ = await async_search_day(hass, "entry", 0, "sub", start.date(), 0)
+    assert history.call_args.args[-2:] == (start, end)
+    assert files[0]["moments"] == {"person": [61]}
+
+
 async def test_the_sensors_classify_a_recording_the_nvr_left_untagged(hass) -> None:
     """The B800 case, and the reason the merge lives here rather than in the panel.
 
@@ -733,6 +772,8 @@ async def test_the_sensors_classify_a_recording_the_nvr_left_untagged(hass) -> N
     assert files[0]["triggers"] == [], "the recorder tagged it as nothing"
     assert files[0]["kinds"] == ["animal", "person"]
     assert files[0]["counts"] == {"person": 2, "animal": 1}
+    # The instants the counts were read from are kept, as seconds into the recording.
+    assert files[0]["moments"] == {"animal": [302], "person": [38, 90]}
 
 
 async def test_a_detection_saves_a_segment_the_nvr_would_have_had_discarded(hass) -> None:
@@ -795,6 +836,7 @@ def test_an_event_prefers_the_sensors_and_falls_back_to_the_recorder() -> None:
     detected = serialize_file(_file(9, 0, triggers=VOD_trigger.MOTION))
     detected["kinds"] = ["person"]
     detected["counts"] = {"person": 3}
+    detected["moments"] = {"person": [4, 61, 200]}
     recorder_only = serialize_file(_file(10, 0, triggers=VOD_trigger.VEHICLE))
 
     events = build_events(
@@ -812,6 +854,8 @@ def test_an_event_prefers_the_sensors_and_falls_back_to_the_recorder() -> None:
     assert by_start["09:00"]["kinds"] == ["person"], "the sensors outrank the recorder's 'motion'"
     assert by_start["09:00"]["counts"] == {"person": 3}
     assert by_start["10:00"]["kinds"] == ["vehicle"], "no detections, so the recorder decides"
+    assert by_start["09:00"]["moments"] == {"person": [4, 61, 200]}
+    assert by_start["10:00"]["moments"] == {}, "no times known, which the timeline shows as such"
 
 
 def test_a_scheduled_recording_stays_scheduled_even_once_someone_walks_into_it() -> None:

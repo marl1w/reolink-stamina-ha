@@ -16,12 +16,13 @@ export class StaminaApi {
    * Subscribe to event rows. The first message is a snapshot built from cache and
    * arrives immediately; `patch` messages follow as each device answers.
    */
-  subscribeEvents({ targets, startDate, endDate, force = false }, callback) {
+  subscribeEvents({ targets, startDate, endDate, allRecordings = false, force = false }, callback) {
     return this.hass.connection.subscribeMessage(callback, {
       type: `${DOMAIN}/events`,
       targets,
       start_date: startDate,
       end_date: endDate,
+      all_recordings: allRecordings,
       force,
     });
   }
@@ -114,6 +115,7 @@ export class StaminaApi {
     entryId,
     channel,
     stream,
+    allRecordings = false,
     filename = "",
     startId = "",
     playbackId = "",
@@ -137,6 +139,7 @@ export class StaminaApi {
       // Empty when this resolution was never searched; the backend resolves it from the
       // time window instead, which is why browsing does not pay for every resolution.
       filename,
+      all_recordings: allRecordings,
       start_id: startId,
       playback_id: playbackId,
       source_entry_id: sourceEntryId,
@@ -187,7 +190,7 @@ export class StaminaApi {
    * answering as though it were would tell people their footage is gone every time their
    * recorder is busy. Null is treated exactly as `"unknown"`.
    */
-  async recordingStatus({ entryId, channel, stream, date, filename }) {
+  async recordingStatus({ entryId, channel, stream, date, filename, allRecordings = false }) {
     try {
       const result = await this.hass.callWS({
         type: `${DOMAIN}/recording_status`,
@@ -195,6 +198,7 @@ export class StaminaApi {
         channel,
         stream,
         date,
+        all_recordings: allRecordings,
         filename,
       });
       return result || null;
