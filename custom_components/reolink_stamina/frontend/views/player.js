@@ -285,8 +285,9 @@ export class EventPlayer extends HTMLElement {
   }
 
   /** Load an event, or clear the player when given null. */
-  setEvent(event) {
+  setEvent(event, seek = null) {
     const sameEvent = this._event && event && this._event.id === event.id;
+    if (!sameEvent || seek !== null) this._opening = Symbol();
     this._event = event;
     if (!this._built) this._build();
 
@@ -321,7 +322,11 @@ export class EventPlayer extends HTMLElement {
       this._current.textContent = formatClock(0);
       this._total.textContent = formatClock(0);
       this._source.reset({ event, stream: this._stream });
-      this._openAtEvent(event);
+      this._openAtEvent(event, this._opening, seek);
+    } else if (seek !== null) {
+      this._untrimmed = true;
+      this._atClipEnd = false;
+      this._source.open({ seek, quiet: true });
     }
     this._renderChrome();
   }
@@ -334,7 +339,10 @@ export class EventPlayer extends HTMLElement {
    * playing from the start, pre-record buffer intact. A camera recording 24/7 produces
    * long segments where the event can be anywhere, and this is what skips to it.
    */
-  async _openAtEvent(event) {
+  async _openAtEvent(event, opening, target) {
+    // An explicit time owns the seek even if detection history arrives later.
+    const full = target !== null;
+    if (full) this._source.open({ seek: target ?? 0 });
     let seek = 0;
     try {
       const result = await this._api.detections({
@@ -343,9 +351,13 @@ export class EventPlayer extends HTMLElement {
         start: event.start,
         end: event.end,
       });
-      if (this._event?.id !== event.id) return;
+      if (this._opening !== opening) return;
       this._detections = result.detections || [];
       this._lead = result.lead ?? 0;
+      if (full) {
+        this._renderChrome();
+        return;
+      }
       this._clip = this._clipWindow(event, result);
 
       // Prefer a detection matching what the row is labelled with; fall back to the
@@ -364,13 +376,14 @@ export class EventPlayer extends HTMLElement {
         seek = Math.floor(Math.min(Math.max(seek, this._clip.start), last));
       }
     } catch {
+      if (this._opening !== opening) return;
       // No recorder, no history, or it has been purged: start at the beginning, which
       // is the behaviour that already works for event-triggered recordings.
       this._detections = [];
       this._clip = null;
     }
 
-    if (this._event?.id !== event.id) return;
+    if (this._opening !== opening || full) return;
     this._source.open({ seek });
     this._renderChrome();
   }

@@ -12,6 +12,25 @@ export class StaminaApi {
     return this.hass.callWS({ type: `${DOMAIN}/devices` });
   }
 
+  async visualSearch(query, events, verify = false, cloud = false) {
+    return this.hass.callWS({
+      type: `${DOMAIN}/visual_search`, query, events, verify, allow_cloud: verify && cloud,
+    });
+  }
+
+  /**
+   * A few saved AI search stills of what these cameras learned as `kind`, per local-hour band.
+   * Admin-only, like search itself; the images arrive over this connection as data URLs.
+   */
+  async learnedExamples(targets, kind, bands) {
+    return this.hass.callWS({
+      type: `${DOMAIN}/learned_examples`,
+      targets: targets.map(({ entryId, channel }) => ({ entry_id: entryId, channel })),
+      kind,
+      bands,
+    });
+  }
+
   /**
    * Subscribe to event rows. The first message is a snapshot built from cache and
    * arrives immediately; `patch` messages follow as each device answers.

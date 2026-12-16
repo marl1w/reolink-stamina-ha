@@ -556,6 +556,9 @@ export class RelevanceSheet extends HTMLElement {
       solar: "Light",
       duration: "How long it lasted",
       predecessor: "What came first",
+      // The optional visual signal. Named for where it comes from, because every other row
+      // is counted from timestamps and this one is not.
+      novelty: "Looks (AI search)",
     };
     const widest = Math.max(...item.terms.map((term) => Math.abs(term.contribution)), 0.5);
 

@@ -3,6 +3,7 @@
   "name": "Reolink Stamina",
   "after_dependencies": [
     "google_drive",
+    "hassio",
     "onedrive",
     "recorder",
     "reolink",

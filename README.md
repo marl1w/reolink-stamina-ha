@@ -6,13 +6,14 @@
 
 Reolink hardware records diligently and then makes the footage tedious to get at: one camera at a time, one app or one folder at a time, and nothing that survives the recorder being stolen. Reolink Stamina closes that gap from inside Home Assistant.
 
-It is a companion to the official [Reolink integration][reolink], not a replacement — every device, camera and recording comes through it, so there are **no extra credentials to enter**.
+The official [Reolink integration][reolink] supplies every device, camera and recording. Stamina uses the camera credentials you already set up there.
 
-## Three things it does
+## Features
 
 | | |
 | --- | --- |
 | **[One timeline across every device →](docs/timeline.md)** | Every camera's detections in a single list, with the clip one click away and the playhead already at the event. |
+| **[Search footage](docs/visual-search.md)** | Describe what you saw to find new detections. Search runs on a separate host or in a Home Assistant app. Moondream and Cloudflare checks are optional. |
 | **[A second copy of what mattered →](docs/cloud-sync.md)** | A clip of each detection sent to your NAS or your own cloud, so the footage outlives the recorder it was written on. |
 | **[Learning what is normal →](docs/relevance.md)** | A record of what each camera usually sees, so the handful of events worth opening can be told from the hundreds that are not. |
 

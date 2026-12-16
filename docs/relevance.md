@@ -42,7 +42,7 @@ Once it is running:
 - **An *Unusual* mark** appears on a row when something in it was rare for that camera. Only outliers are marked; nothing is ever labelled "common".
 - **Tap the mark, or the ⓘ on any row, for the evidence** — the sentence saying why, and each signal drawn as a bar either side of centre, right for rarer than chance. The longest bar is what made the event stand out. This works from the first day, before anything can be marked, which is how you tell it is doing something.
 - **An *Unusual* chip** in the filter row narrows four hundred rows to twelve. While a camera is still learning it reads *Learning…*.
-- **A chart button** on each camera, and one in the toolbar for all of them, opens what that camera has actually counted: when it sees each kind of thing, how long they last, what fired before them. It is also the only way to spot a camera that has learned something wrong.
+- **A chart button** on each camera, and one in the toolbar for all of them, opens what that camera has actually counted: when it sees each kind of thing, how long they last, what fired before them. It is also the only way to spot a camera that has learned something wrong. With [AI search](visual-search.md) on, administrators also see up to three recent snapshots for the busiest times of each kind, or for any hour they select on the chart. Vehicles at three in the morning that turn out to be headlights on a wall are easy to spot that way. The snapshots come from the search index on your network and only cover its retention, seven days by default.
 
 And, plainly, what it will **not** do:
 
@@ -53,8 +53,22 @@ And, plainly, what it will **not** do:
 - **A kind a camera rarely sees stands out every time it appears.** "Rare here" is a fact about the camera, not about the moment, so it applies equally to all of them: on a lens that sees almost nothing but motion, every animal that wanders past scores. Measured on one installation, animals went from no marks in a month to fourteen.
 - **A person walking past three cameras is three events.** Grouping them into one arrival is not built.
 
+## Optional: how a snapshot looks
+
+Everything above counts timestamps. With [AI search](visual-search.md) on, an administrator can add one signal that looks at pictures: **Optional: let learning notice unusual-looking snapshots** in the panel's AI search settings, off by default.
+
+The search service compares the first snapshot of each detection with what that camera has looked like over the past week, and ranks it against the camera's other recent snapshots. A snapshot stranger than nearly all of them makes the event more unusual, and an ordinary one makes it a little less. The breakdown shows it as its own row, *Looks (AI search)*, and a mark it caused says so: *"Person on Drive looks unlike what this camera usually sees, stranger than 99% of recent snapshots."*
+
+What that means in practice:
+
+- **It uses the AI search index.** The comparison runs on your search host with the snapshots it already keeps. Nothing extra is sent anywhere.
+- **It still recognises no one.** It measures how different a picture is, not who or what is in it.
+- **It needs the search host.** If the host is down or slow, scores carry on without the row. A camera needs about 50 recent snapshots before it is compared at all.
+- **It is a nudge, not a second model.** It averages zero over a camera's own snapshots, so it mostly changes which events are marked, not how many. Expect a few more marks on cameras whose view changes a lot.
+- **It applies to the panel.** Cloud sync decides what to upload without it.
+
 ## Requirements
 
-**Nothing installed** — no ffmpeg, no models, no GPU, no cloud service. It is arithmetic over timestamps and is meant to stay that way.
+**Nothing installed** — no ffmpeg, no models, no GPU, no cloud service. It is arithmetic over timestamps and is meant to stay that way. The optional snapshot signal above is the one exception, and it uses the AI search service you already run.
 
 It does not depend on your recorder's retention either: detections are read from Home Assistant as they happen, so a ten-day purge no longer takes the history with it.
