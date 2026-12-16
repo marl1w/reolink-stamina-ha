@@ -23,6 +23,7 @@ from homeassistant.loader import async_get_integration
 
 from .api import async_register as async_register_websocket_api
 from .cache import VodCache
+from .camera_tags import CameraTags
 from .cloud.destinations import DestinationError, async_create_destination
 from .cloud.devices import async_entry_device_name, async_nvr_identifier, async_nvr_name
 from .cloud.engine import NvrSyncer
@@ -180,6 +181,7 @@ class StaminaData:
 
     cache: VodCache
     options: StaminaOptions
+    camera_tags: CameraTags
     # One syncer per configured recorder, keyed by its subentry id. Empty unless cloud sync
     # has been set up, so an installation that only wants the panel pays nothing for it.
     syncers: dict[str, NvrSyncer] = field(default_factory=dict)
@@ -210,7 +212,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     cache = VodCache(hass)
     await cache.async_load()
 
-    data = StaminaData(cache=cache, options=options)
+    tags = CameraTags(hass)
+    await tags.async_load()
+    data = StaminaData(cache=cache, options=options, camera_tags=tags)
     hass.data[DOMAIN] = data
     await _async_start_syncers(hass, entry)
 
@@ -378,6 +382,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """
     cache = VodCache(hass)
     await cache.async_clear()
+    await CameraTags(hass).store.async_remove()
     await async_delete_journal(hass)
 
 

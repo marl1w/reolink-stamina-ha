@@ -7,6 +7,7 @@
  */
 
 import { adoptStyles, el, icon, reconcile } from "../dom.js";
+import { CAMERA_STYLES, cameraGear, cameraName, tagFilter } from "../camera-tags.js";
 import { SHARED } from "../theme.js";
 import { RANGE_PRESETS } from "../store.js";
 import {
@@ -20,6 +21,7 @@ import {
 
 const STYLES = /* css */ `
 :host { display: block; position: relative; z-index: 3; }
+:host([picker-open]) { z-index: 5; }
 
 .bar {
   display: flex;
@@ -161,7 +163,9 @@ const STYLES = /* css */ `
 
 /* ----------------------------------------------------------------- cameras */
 
-.cams { max-height: 320px; }
+.anchor--cams { position:static; }
+.anchor--cams .pop { top:auto; margin-top:6px; right:10px; width:min(340px, calc(100% - 20px)); }
+.cams { max-height:clamp(96px, 100dvh - 360px, 320px); }
 .cams__group { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--rv-text-dim); padding: 10px 6px 4px; }
 .cam {
   display: flex;
@@ -241,7 +245,7 @@ export class StaminaToolbar extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    adoptStyles(this.shadowRoot, SHARED + STYLES);
+    adoptStyles(this.shadowRoot, SHARED + STYLES + CAMERA_STYLES);
     this._built = false;
     this._calOpen = false;
     this._camsOpen = false;
@@ -380,7 +384,7 @@ export class StaminaToolbar extends HTMLElement {
     );
 
     this._camsPop = el("div", { class: "pop pop--right", hidden: true });
-    const camsAnchor = el("div", { class: "anchor" }, this._camsBtn, this._camsPop);
+    const camsAnchor = el("div", { class: "anchor anchor--cams" }, this._camsBtn, this._camsPop);
 
     const line1 = el(
       "div",
@@ -539,6 +543,7 @@ export class StaminaToolbar extends HTMLElement {
     // Popovers
     this._calPop.hidden = !this._calOpen;
     this._camsPop.hidden = !this._camsOpen;
+    this.toggleAttribute("picker-open", this._camsOpen || this._calOpen);
     if (this._calOpen) this._renderCalendar();
     if (this._camsOpen) this._renderCameras();
   }
@@ -640,33 +645,41 @@ export class StaminaToolbar extends HTMLElement {
     const store = this._store;
     const content = el("div", { class: "cams scroll" });
 
+    const scrolled = this._camsPop.querySelector(".cams")?.scrollTop || 0;
+    const focused = this.shadowRoot.activeElement?.dataset.key;
     for (const device of store.usableDevices) {
       content.append(el("div", { class: "cams__group", text: device.name }));
       for (const camera of device.cameras) {
         const selected = store.isCameraSelected(device.entry_id, camera.channel);
+        const key = store.cameraKey(device.entry_id, camera.channel);
         content.append(
-          el(
-            "button",
-            {
-              class: "cam",
-              disabled: !camera.can_playback,
-              onclick: () => {
-                store.toggleCamera(device.entry_id, camera.channel);
-                this.render();
-              },
-            },
+          el("div", { class: "camera-row" },
             el(
-              "span",
-              { class: "check", dataset: { state: selected ? "on" : "off" } },
-              icon("mdi:check")
+              "button",
+              {
+                class: "cam", role: "checkbox", "aria-checked": String(selected), dataset: { key },
+                disabled: !camera.can_playback,
+                onclick: () => {
+                  store.toggleCamera(device.entry_id, camera.channel);
+                  this.render();
+                },
+              },
+              el(
+                "span",
+                { class: "check", dataset: { state: selected ? "on" : "off" } },
+                icon("mdi:check")
+              ),
+              cameraName(camera, store.cameraTags[key])
             ),
-            el("span", { class: "truncate", text: camera.name })
+            cameraGear(this, device, camera)
           )
         );
       }
     }
 
+    const filter = tagFilter(store);
     this._camsPop.replaceChildren(
+      ...(filter ? [filter] : []),
       content,
       el(
         "div",
@@ -685,6 +698,10 @@ export class StaminaToolbar extends HTMLElement {
         )
       )
     );
+    content.scrollTop = scrolled;
+    if (focused) {
+      [...this._camsPop.querySelectorAll("[data-key]")].find((node) => node.dataset.key === focused)?.focus();
+    }
   }
 }
 

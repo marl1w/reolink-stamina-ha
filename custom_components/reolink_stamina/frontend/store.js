@@ -32,6 +32,7 @@ export class StaminaStore extends EventTarget {
     super();
     this.api = api;
 
+    this.cameraTags = {};
     this.devices = [];
     this.options = {};
     this.searchWindowDays = 30;
@@ -103,6 +104,8 @@ export class StaminaStore extends EventTarget {
     try {
       const result = await this.api.devices();
       this.devices = result.devices || [];
+      this.cameraTags = result.camera_tags || {};
+      this.canEditCameras = result.can_edit_cameras === true;
       this.options = result.options || {};
       this.searchWindowDays = result.search_window_days || 30;
       this.deviceError = null;
@@ -155,6 +158,23 @@ export class StaminaStore extends EventTarget {
     return this.cameras.some(
       (camera) => camera.entry_id === entryId && camera.channel === channel
     );
+  }
+
+  async saveCamera(entryId, channel, tags, color) {
+    this.cameraTags = await this.api.saveCamera(entryId, channel, tags, color);
+    this._emit();
+  }
+
+  selectCameraTag(tag) {
+    this._selectAllCameras();
+    if (tag) {
+      this.cameras = this.cameras.filter(({ entry_id, channel }) =>
+        this.cameraTags[this.cameraKey(entry_id, channel)]?.tags.some(
+          (name) => name.toLowerCase() === tag.toLowerCase()
+        )
+      );
+    }
+    this._afterSelectionChange();
   }
 
   toggleCamera(entryId, channel) {

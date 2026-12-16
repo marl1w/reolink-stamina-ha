@@ -399,6 +399,17 @@ async def test_non_admin_is_allowed_when_the_option_is_off(
     response = await client.receive_json()
 
     assert response["success"]
+    assert not response["result"]["can_edit_cameras"]
+    await client.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/camera_tags",
+            "entry_id": "test",
+            "channel": 0,
+            "tags": ["Outside"],
+            "color": "blue",
+        }
+    )
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"
 
 
 async def test_calls_after_unload_fail_cleanly(
@@ -1100,3 +1111,29 @@ async def test_recording_status_rejects_a_bad_date(
     response = await client.receive_json()
 
     assert not response["success"]
+
+
+async def test_camera_tags(hass, hass_ws_client, setup_stamina):
+    """Save shared settings without changing the recording options or reloading the panel."""
+    client = await hass_ws_client(hass)
+    entry = setup_stamina.reolink.entry_id
+    command = {
+        "type": f"{DOMAIN}/camera_tags",
+        "entry_id": entry,
+        "channel": 0,
+        "tags": ["Outside", "outside", "Front  door"],
+        "color": "blue",
+    }
+    await client.send_json_auto_id(command.copy())
+    saved = {f"{entry}|0": {"tags": ["Outside", "Front door"], "color": "blue"}}
+    assert (await client.receive_json())["result"] == saved
+    await hass.config_entries.async_reload(setup_stamina.entry.entry_id)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/devices"})
+    result = (await client.receive_json())["result"]
+    assert result["camera_tags"] == saved
+    assert result["can_edit_cameras"]
+    for change in ({"channel": 99}, {"color": "url(x)"}, {"tags": ["a" * 33]}, {"tags": ["a,b"]}):
+        await client.send_json_auto_id({**command, **change})
+        assert not (await client.receive_json())["success"]
+    await client.send_json_auto_id({**command, "tags": [], "color": ""})
+    assert (await client.receive_json())["result"] == {}
