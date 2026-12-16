@@ -135,7 +135,9 @@ async def test_events_patch_follows_the_search(
             }
         )
         assert (await client.receive_json())["success"]
-        assert (await client.receive_json())["event"]["type"] == "snapshot"
+        snapshot = (await client.receive_json())["event"]
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["buckets"][0]["updating"] is True
 
         patch_message = await client.receive_json()
 

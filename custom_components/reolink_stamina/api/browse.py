@@ -220,7 +220,6 @@ def ws_events(
 
     connection.subscriptions[msg["id"]] = cache.async_add_listener(_on_cache_update)
     connection.send_result(msg["id"])
-    connection.send_message(websocket_api.event_message(msg["id"], snapshot))
 
     # 2. Refresh in the background, newest day first, since that is what the user is most
     #    likely looking at.
@@ -230,8 +229,8 @@ def ws_events(
     #    row could show which qualities exist; it is now resolved on demand, when a
     #    different quality is actually played.
     force = msg["force"]
-    for entry_id, channel, date in buckets:
-        cache.async_ensure_day(
+    for item, (entry_id, channel, date) in zip(composed, buckets, strict=True):
+        task = cache.async_ensure_day(
             entry_id,
             channel,
             primary,
@@ -240,6 +239,9 @@ def ws_events(
             include_unlabelled=unlabelled_wanted,
             force=force,
         )
+        # An exact-time lookup must wait for the patch on a stale cache miss.
+        item["updating"] = task is not None
+    connection.send_message(websocket_api.event_message(msg["id"], snapshot))
 
 
 # ----------------------------------------------------------------------- calendar

@@ -68,6 +68,18 @@ async def test_past_days_are_cached_aggressively(cache: VodCache, hass) -> None:
     assert cache.is_day_fresh("entry", 0, "sub", PAST) is True
 
 
+async def test_refresh_partial_day_after_midnight(cache: VodCache) -> None:
+    """Only a snapshot fetched after the day ended earns the long cache lifetime."""
+    with patch("custom_components.reolink_stamina.cache.async_search_day", return_value=(FILES, 0)):
+        await cache.async_ensure_day("entry", 0, "sub", PAST, 5, include_unlabelled=True)
+    record = cache.peek_day("entry", 0, "sub", PAST, True)
+    end = dt_util.start_of_local_day(PAST + dt.timedelta(days=1)).timestamp()
+    record.fetched_at = end - 1
+    assert not cache.is_day_fresh("entry", 0, "sub", PAST, True)
+    record.fetched_at = end
+    assert cache.is_day_fresh("entry", 0, "sub", PAST, True)
+
+
 async def test_fresh_data_is_not_refetched(cache: VodCache, hass) -> None:
     """The point of the cache: no redundant round trips to the recorder."""
     with patch(

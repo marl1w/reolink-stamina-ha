@@ -352,6 +352,12 @@ class VodCache:
             # Written by an older version, so it is missing fields this one needs.
             return False
         ttl = self._ttl_for(date, record.error is not None)
+        # A snapshot taken while the day was still in progress can miss its
+        # evening footage. Refresh it once before applying the past-day TTL.
+        if ttl == TTL_PAST:
+            end = dt_util.start_of_local_day(date + dt.timedelta(days=1))
+            if record.fetched_at < end.timestamp():
+                return False
         return _age(record.fetched_at) < ttl
 
     @callback
