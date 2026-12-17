@@ -119,7 +119,7 @@ function editCamera(toolbar, store, entry, camera, key) {
       for (const control of form.elements) control.disabled = false;
     }
   } },
-    el("h2", { class: "h2", id: "camera-title", text: camera.name }),
+    el("h2", { class: "h2", id: "camera-title", tabindex: "-1", autofocus: true, text: camera.name }),
     el("label", { for: "camera-tags", text: "Tags (comma separated)" }), input, choices, colors, error,
     el("div", { class: "row" },
       el("button", { type: "button", class: "btn btn--quiet", text: "Clear", onclick: () => {
@@ -132,9 +132,17 @@ function editCamera(toolbar, store, entry, camera, key) {
   dialog.append(form);
   toolbar.shadowRoot.append(dialog);
   dialog.showModal();
+  if (matchMedia("(pointer: fine)").matches) input.focus();
 }
 
 export const CAMERA_STYLES = /* css */ `
+.anchor--cams .pop:not([hidden]) { display:flex; flex-direction:column; max-height:calc(100dvh - 235px); }
+.anchor--cams .pop .cams { min-height:0; }
+.anchor--cams .pop .tag-filter, .anchor--cams .pop .pop__foot { flex:none; }
+@media (max-height:480px) {
+  .anchor--cams .pop:not([hidden]) { position:fixed; top:8px; margin-top:0; max-height:calc(100dvh - 16px); }
+  .anchor--cams .pop .cams { max-height: none; }
+}
 .camera-row { display:flex; align-items:center; gap:4px; }
 .camera-row .cam { flex:1; min-width:0; }
 .camera-name { min-width:0; display:grid; gap:2px; }
@@ -155,10 +163,19 @@ export const CAMERA_STYLES = /* css */ `
 .camera-editor label,.camera-editor legend { font-size:.84rem; font-weight:600; }
 .camera-editor fieldset { display:flex; gap:8px; flex-wrap:wrap; padding:0; margin:0; border:0; min-width:0; }
 .camera-editor legend { margin-bottom:10px; padding:0; }
-.camera-editor input[type=radio] { appearance:none; width:29px; height:29px; margin:0; cursor:pointer;
+.camera-editor input[type=radio] { appearance:none; width:28px; height:28px; margin:0; cursor:pointer;
   border:1px solid var(--rv-line); border-radius:50%; }
 .camera-editor input[type=radio]:checked { box-shadow:0 0 0 2px var(--rv-surface),0 0 0 4px var(--rv-text); }
 .camera-editor input:focus-visible { outline:2px solid var(--rv-accent); outline-offset:4px; }
+@media (pointer:coarse) {
+  .camera-gear, .camera-editor .btn { min-width:44px; min-height:44px; }
+  .camera-editor input[type=text] { font-size:16px; }
+  .camera-editor fieldset { display:grid; grid-template-columns:repeat(5, 1fr); justify-items:center; gap:4px; }
+  .camera-editor input[type=radio] { width:44px; height:44px; border:6px solid var(--rv-surface); }
+  .camera-editor input[type=radio]:checked { box-shadow:inset 0 0 0 2px var(--rv-surface); outline:2px solid var(--rv-text); outline-offset:-4px; }
+  .tag-choices button { min-height:36px; }
+  .camera-editor .row { flex-wrap:wrap; gap:4px; }
+}
 .camera-editor [role=alert]:empty { display:none; }
 .tag-choices { display:flex; gap:6px; flex-wrap:wrap; max-height:132px; overflow:auto; padding:3px; }
 .tag-choices button { padding:6px 10px; border:1px solid var(--rv-line); border-radius:18px; font-size:.8rem; overflow-wrap:anywhere; }
