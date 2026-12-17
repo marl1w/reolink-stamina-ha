@@ -7,6 +7,10 @@ export class StaminaApi {
     this.hass = hass;
   }
 
+  saveCamera(entry_id, channel, tags, color) {
+    return this.hass.callWS({ type: `${DOMAIN}/camera_tags`, entry_id, channel, tags, color });
+  }
+
   /** Discovered devices plus the integration's options. Cheap; no round trip to any of them. */
   async devices() {
     return this.hass.callWS({ type: `${DOMAIN}/devices` });
